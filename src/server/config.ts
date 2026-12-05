@@ -11,7 +11,8 @@ export const config = {
     token: process.env.BPLUS_API_TOKEN ?? '',
     openUrlTemplate: process.env.BPLUS_OPEN_URL_TEMPLATE ?? '',
     webHost: process.env.BPLUS_WEB_HOST ?? 'lotos.b-plus.pro',
-    timeoutMs: Number(process.env.BPLUS_TIMEOUT_MS ?? 10000),
+    timeoutMs: Number(process.env.BPLUS_TIMEOUT_MS ?? 30000),
+    connectTimeoutMs: Number(process.env.BPLUS_CONNECT_TIMEOUT_MS ?? 15000),
     mock: process.env.BPLUS_MOCK === 'true',
   },
 } as const;

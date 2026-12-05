@@ -14,7 +14,7 @@ export interface Contract {
   shipDate?: string;
 }
 
-const dispatcher = new Agent({ connect: { timeout: 3_000 } });
+const dispatcher = new Agent({ connect: { timeout: config.bplus.connectTimeoutMs } });
 const mockContracts: Contract[] = [
   { id: '1001', number: 'ЛТ-2026/001', clientName: 'ООО «Лотос»', amount: 250000, paid: 125000, rest: 125000 },
   { id: '1002', number: 'ЛТ-2026/001', clientName: 'ООО «Лотос»', amount: 75000, paid: 0, rest: 75000 },
@@ -30,6 +30,7 @@ function rowsFromPayload(payload: unknown): Record<string, unknown>[] {
     const nested = data as Record<string, unknown>;
     const rows = nested.items ?? nested.list ?? nested.contracts ?? nested.rows;
     if (Array.isArray(rows)) return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object');
+    if (nested.item && typeof nested.item === 'object') return [nested.item as Record<string, unknown>];
     return [nested];
   }
   return [];
@@ -46,7 +47,7 @@ export function normalizeContract(row: Record<string, unknown>): Contract {
   }
   return {
     id: String(id),
-    number: String(row.number ?? row.contract_no ?? ''),
+    number: String(row.number || row.contract_no || ''),
     clientName: String(row.client_name ?? row.client ?? row.customer_name ?? ''),
     amount: row.amount as string | number | undefined,
     paid: row.paid as string | number | undefined,
@@ -85,9 +86,13 @@ async function request(params: Record<string, string>): Promise<unknown> {
         if (!response.ok) throw errors.bplusUnavailable();
         const payload: unknown = await response.json();
         if (payload && typeof payload === 'object' && (payload as Record<string, unknown>).result === false) {
-          const code = String((payload as Record<string, unknown>).error ?? '').toLowerCase();
-          if (code.includes('access') || code.includes('denied')) {
+          const body = payload as Record<string, unknown>;
+          const code = String(body.message ?? body.error ?? '').toLocaleLowerCase('ru');
+          if (code.includes('access') || code.includes('denied') || code.includes('нет прав')) {
             throw new AppError(403, 'BPLUS_ACCESS_DENIED', 'Нет доступа к данным договоров');
+          }
+          if (code.includes('notfound') || code.includes('not_found') || code.includes('не найден')) {
+            throw errors.notFound('CONTRACT_NOT_FOUND', 'Договор не найден или недоступен');
           }
           throw errors.bplusUnavailable();
         }

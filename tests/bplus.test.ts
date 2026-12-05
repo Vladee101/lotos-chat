@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 process.env.BPLUS_MOCK = 'true';
-process.env.BPLUS_OPEN_URL_TEMPLATE = 'https://lotos.b-plus.pro/contracts/{id}';
+process.env.BPLUS_OPEN_URL_TEMPLATE = 'https://lotos.b-plus.pro/view_line2.php?table=181&line={id}&back_url=41gvwqAf';
 
 const { buildContractOpenUrl, getContract, normalizeContract, searchContracts } = await import('../src/server/bplus.js');
 
@@ -31,5 +31,5 @@ test('mock-поиск различает внутренние ID при один
 });
 
 test('ссылка на договор формируется только на разрешённом HTTPS-хосте', () => {
-  assert.equal(buildContractOpenUrl('1001/а'), 'https://lotos.b-plus.pro/contracts/1001%2F%D0%B0');
+  assert.equal(buildContractOpenUrl('1001/а'), 'https://lotos.b-plus.pro/view_line2.php?table=181&line=1001%2F%D0%B0&back_url=41gvwqAf');
 });

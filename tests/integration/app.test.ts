@@ -20,7 +20,7 @@ process.env.NODE_ENV = 'development';
 process.env.APP_ORIGIN = 'http://127.0.0.1:5173';
 process.env.SESSION_SECRET = 'integration-tests-only-session-secret';
 process.env.BPLUS_MOCK = 'true';
-process.env.BPLUS_OPEN_URL_TEMPLATE = 'https://lotos.b-plus.pro/contracts/{id}';
+process.env.BPLUS_OPEN_URL_TEMPLATE = 'https://lotos.b-plus.pro/view_line2.php?table=181&line={id}&back_url=41gvwqAf';
 
 const { createApp } = await import('../../src/server/app.js');
 const { pool } = await import('../../src/server/db/index.js');
@@ -167,7 +167,7 @@ test('поиск B+, внешняя ссылка и карточка догов�
   assert.equal(search.status, 200);
   assert.deepEqual(search.body.contracts.map((contract: { id: string }) => contract.id), ['1001', '1002']);
   const openUrl = await employeeAgent.get('/api/v1/integrations/bplus/contracts/1001/open-url');
-  assert.equal(openUrl.body.url, 'https://lotos.b-plus.pro/contracts/1001');
+  assert.equal(openUrl.body.url, 'https://lotos.b-plus.pro/view_line2.php?table=181&line=1001&back_url=41gvwqAf');
   const card = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
     .set('X-CSRF-Token', employeeCsrf)
     .send({ body: '', client_message_id: 'contract-card-1', entity: { external_id: '1001' } });
