@@ -1,0 +1,107 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { api, formatDateTime, type Conversation, type User } from '../api';
+import Modal from './Modal';
+import Shell from './Shell';
+
+interface AuditEntry {
+  id: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  actor_name: string | null;
+  created_at: string;
+}
+
+const auditNames: Record<string, string> = {
+  'admin.user_created': 'Создание пользователя',
+  'admin.user_updated': 'Изменение пользователя',
+  'admin.conversation_archived': 'Архивирование чата',
+  'user.password_changed': 'Смена пароля',
+};
+
+export default function AdminPage() {
+  const [tab, setTab] = useState<'users' | 'chats' | 'audit'>('users');
+  const [users, setUsers] = useState<User[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [entries, setEntries] = useState<AuditEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({ login: '', display_name: '', password: '', role: 'employee' });
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      if (tab === 'users') {
+        const result = await api<{ users: User[] }>('/admin/users');
+        setUsers(result.users);
+      } else if (tab === 'chats') {
+        const result = await api<{ conversations: Conversation[] }>('/admin/conversations');
+        setConversations(result.conversations.filter((item) => item.type === 'contract'));
+      } else {
+        const result = await api<{ entries: AuditEntry[] }>('/admin/audit-log');
+        setEntries(result.entries);
+      }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось загрузить данные'); }
+    finally { setLoading(false); }
+  }, [tab]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  async function createUser(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      await api('/admin/users', { method: 'POST', body: JSON.stringify(form) });
+      setCreateOpen(false);
+      setForm({ login: '', display_name: '', password: '', role: 'employee' });
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось создать пользователя'); }
+    finally { setSaving(false); }
+  }
+
+  async function updateUser(user: User, changes: Record<string, unknown>) {
+    setError('');
+    try {
+      await api(`/admin/users/${user.id}`, { method: 'PATCH', body: JSON.stringify(changes) });
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось изменить пользователя'); }
+  }
+
+  async function toggleUser(user: User) {
+    const action = user.is_active ? 'заблокировать' : 'восстановить';
+    if (!window.confirm(`Вы уверены, что хотите ${action} пользователя ${user.display_name}?`)) return;
+    await updateUser(user, { is_active: !user.is_active });
+  }
+
+  async function resetPassword(user: User) {
+    const password = window.prompt(`Новый временный пароль для ${user.display_name} (не менее 12 символов):`);
+    if (!password) return;
+    await updateUser(user, { password });
+  }
+
+  async function archive(conversation: Conversation) {
+    if (!window.confirm(`Архивировать «${conversation.title}»? История сохранится, отправка сообщений станет недоступна.`)) return;
+    try {
+      await api(`/admin/conversations/${conversation.id}`, { method: 'PATCH', body: JSON.stringify({ archived: true }) });
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось архивировать чат'); }
+  }
+
+  return <Shell><main className="admin-page">
+    <div className="admin-heading"><div><span className="eyebrow">УПРАВЛЕНИЕ СИСТЕМОЙ</span><h1>Администрирование</h1><p>Пользователи, чаты договоров и журнал действий.</p></div>{tab === 'users' && <button className="button button-primary" onClick={() => setCreateOpen(true)}>+ Создать пользователя</button>}</div>
+    <div className="admin-tabs"><button className={tab === 'users' ? 'active' : ''} onClick={() => setTab('users')}>Пользователи</button><button className={tab === 'chats' ? 'active' : ''} onClick={() => setTab('chats')}>Чаты договоров</button><button className={tab === 'audit' ? 'active' : ''} onClick={() => setTab('audit')}>Журнал действий</button></div>
+    {error && <div className="alert alert-error">{error}<button className="text-button" onClick={load}>Повторить</button></div>}
+    <section className="admin-card">
+      {loading ? <div className="center-state"><span className="loader" />Загружаем данные…</div> : <>
+        {tab === 'users' && <div className="table-wrap"><table className="data-table"><thead><tr><th>Сотрудник</th><th>Логин</th><th>Роль</th><th>Состояние</th><th>Последний вход</th><th>Действия</th></tr></thead><tbody>{users.map((user) => <tr key={user.id}><td><div className="user-cell"><span className="avatar">{user.display_name.slice(0, 1).toUpperCase()}</span><strong>{user.display_name}</strong></div></td><td>{user.login}</td><td><select aria-label={`Роль ${user.display_name}`} value={user.role} onChange={(e) => updateUser(user, { role: e.target.value })}><option value="employee">Сотрудник</option><option value="admin">Администратор</option></select></td><td><span className={`status-badge ${user.is_active ? 'active' : 'blocked'}`}>{user.is_active ? 'Активен' : 'Заблокирован'}</span></td><td>{formatDateTime(user.last_login_at)}</td><td><div className="table-actions"><button className="text-button" onClick={() => resetPassword(user)}>Сбросить пароль</button><button className={`text-button ${user.is_active ? 'danger' : ''}`} onClick={() => toggleUser(user)}>{user.is_active ? 'Заблокировать' : 'Восстановить'}</button></div></td></tr>)}</tbody></table></div>}
+        {tab === 'chats' && (conversations.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Договор</th><th>Клиент</th><th>Последняя активность</th><th>Состояние</th><th /></tr></thead><tbody>{conversations.map((conversation) => <tr key={conversation.id}><td><strong>{conversation.contract?.number || conversation.title}</strong><small className="table-subline">ID {conversation.contract?.external_id}</small></td><td>{conversation.contract?.client_name}</td><td>{formatDateTime(conversation.last_activity_at)}</td><td><span className={`status-badge ${conversation.archived_at ? 'blocked' : 'active'}`}>{conversation.archived_at ? 'Архив' : 'Активен'}</span></td><td>{!conversation.archived_at && <button className="button button-secondary button-small" onClick={() => archive(conversation)}>Архивировать</button>}</td></tr>)}</tbody></table></div> : <div className="empty-state compact"><strong>Чаты договоров появятся здесь</strong><p>Они создаются автоматически при первом обращении к договору.</p></div>)}
+        {tab === 'audit' && <div className="audit-list">{entries.length === 0 && <div className="empty-state compact"><strong>Записей пока нет</strong></div>}{entries.map((entry) => <div className="audit-entry" key={entry.id}><div><strong>{auditNames[entry.action] ?? entry.action}</strong><span>{entry.actor_name ?? 'Система'} · {entry.target_type} {entry.target_id ?? ''}</span></div><time>{formatDateTime(entry.created_at)}</time></div>)}</div>}
+      </>}
+    </section>
+    {createOpen && <Modal title="Новый пользователь" onClose={() => setCreateOpen(false)}><form className="modal-body form-stack" onSubmit={createUser}><label>Имя сотрудника<input autoFocus value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} required maxLength={150} /></label><label>Логин<input autoComplete="off" value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} required maxLength={100} /></label><label>Временный пароль<input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required minLength={12} /><small>Не менее 12 символов. Передайте пароль сотруднику по защищённому каналу.</small></label><label>Роль<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="employee">Сотрудник</option><option value="admin">Администратор</option></select></label><button className="button button-primary button-full" disabled={saving}>{saving ? 'Создаём…' : 'Создать пользователя'}</button></form></Modal>}
+  </main></Shell>;
+}

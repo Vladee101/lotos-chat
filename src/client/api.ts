@@ -1,0 +1,93 @@
+export interface User {
+  id: string;
+  login: string;
+  display_name: string;
+  displayName?: string;
+  role: 'employee' | 'admin';
+  is_active?: boolean;
+  last_login_at?: string | null;
+}
+
+export interface Contract {
+  id: string;
+  number: string;
+  clientName?: string;
+  client_name?: string;
+  amount?: string | number;
+  paid?: string | number;
+  rest?: string | number;
+}
+
+export interface Conversation {
+  id: string;
+  type: 'general' | 'contract';
+  title: string;
+  archived_at: string | null;
+  last_activity_at: string;
+  last_message?: { body: string; author_name: string; created_at: string } | null;
+  contract?: { external_id: string; number: string; client_name: string } | null;
+}
+
+export interface Message {
+  id: string;
+  conversation_id: string;
+  body: string;
+  client_message_id: string;
+  created_at: string;
+  author: { id: string; display_name: string };
+  entity?: {
+    external_id: string;
+    display_number: string;
+    display_title: string;
+  } | null;
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, public code: string, message: string) {
+    super(message);
+  }
+}
+
+let csrfToken = '';
+export function setCsrfToken(value: string): void { csrfToken = value; }
+
+export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  const headers = new Headers(options.headers);
+  if (options.body) headers.set('Content-Type', 'application/json');
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && csrfToken) headers.set('X-CSRF-Token', csrfToken);
+  const response = await fetch(`/api/v1${path}`, {
+    ...options,
+    method,
+    headers,
+    credentials: 'same-origin',
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    if (response.status === 401) window.dispatchEvent(new Event('auth:unauthorized'));
+    throw new ApiError(response.status, payload?.error?.code ?? 'UNKNOWN', payload?.error?.message ?? 'Не удалось выполнить действие');
+  }
+  return payload as T;
+}
+
+export function formatTime(value: string): string {
+  return new Date(value).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+}
+
+export function formatDateTime(value?: string | null): string {
+  if (!value) return '—';
+  return new Date(value).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+export async function openContract(externalId: string): Promise<void> {
+  const tab = window.open('about:blank', '_blank');
+  if (tab) tab.opener = null;
+  try {
+    const result = await api<{ url: string }>(`/integrations/bplus/contracts/${encodeURIComponent(externalId)}/open-url`);
+    if (tab) tab.location.href = result.url;
+    else window.location.href = result.url;
+  } catch (error) {
+    tab?.close();
+    throw error;
+  }
+}

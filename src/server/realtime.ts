@@ -1,0 +1,64 @@
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocket, WebSocketServer } from 'ws';
+import { canAccessConversationId } from './access.js';
+import { parseCookies, resolveSession, sessionCookie } from './auth.js';
+import { config } from './config.js';
+import { pool } from './db/index.js';
+
+interface ClientSocket extends WebSocket {
+  userId?: string;
+}
+
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+
+export async function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+  try {
+    const url = new URL(req.url ?? '/', config.appOrigin);
+    if (url.pathname !== '/api/v1/realtime') {
+      socket.destroy();
+      return;
+    }
+    const origin = req.headers.origin;
+    if (origin && new URL(origin).origin !== new URL(config.appOrigin).origin) throw new Error('Invalid origin');
+    const resolved = await resolveSession(parseCookies(req.headers.cookie)[sessionCookie]);
+    if (!resolved) throw new Error('Unauthorized');
+    wss.handleUpgrade(req, socket, head, (ws: ClientSocket) => {
+      ws.userId = resolved.user.id;
+      wss.emit('connection', ws, req);
+    });
+  } catch {
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+  }
+}
+
+wss.on('connection', (ws: ClientSocket) => {
+  ws.on('error', () => ws.terminate());
+});
+
+export async function broadcastConversation(
+  event: string,
+  conversationId: string,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  const message = JSON.stringify({ event, conversation_id: conversationId, ...payload });
+  await Promise.all(Array.from(wss.clients).map(async (client: ClientSocket) => {
+    if (client.readyState !== WebSocket.OPEN || !client.userId) return;
+    if (await canAccessConversationId(pool, client.userId, conversationId)) client.send(message);
+  }));
+}
+
+export function broadcastUser(event: string, userId: string, payload: Record<string, unknown> = {}): void {
+  const message = JSON.stringify({ event, user_id: userId, ...payload });
+  for (const client of wss.clients as Set<ClientSocket>) {
+    if (client.userId !== userId) continue;
+    if (event === 'user.deactivated') client.close(1008, 'User deactivated');
+    else if (client.readyState === WebSocket.OPEN) client.send(message);
+  }
+}
+
+export async function closeRealtime(): Promise<void> {
+  for (const client of wss.clients) client.terminate();
+  await new Promise<void>((resolve) => wss.close(() => resolve()));
+}

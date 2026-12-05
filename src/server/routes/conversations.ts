@@ -1,0 +1,50 @@
+import { Router } from 'express';
+import { requireAuth, requireCsrf } from '../auth.js';
+import {
+  createMessage,
+  getConversation,
+  getGeneralConversation,
+  getHistory,
+  listConversations,
+  serializeConversation,
+} from '../conversations.js';
+import { asyncRoute } from '../http.js';
+import { pageLimit, uuid } from '../validators.js';
+
+export const conversationsRouter = Router();
+conversationsRouter.use(requireAuth);
+conversationsRouter.use((req, res, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  return requireCsrf(req, res, next);
+});
+
+conversationsRouter.get('/', asyncRoute(async (req, res) => {
+  res.json({ conversations: await listConversations(req.user!) });
+}));
+
+conversationsRouter.get('/general', asyncRoute(async (req, res) => {
+  res.json({ conversation: serializeConversation(await getGeneralConversation(req.user!)) });
+}));
+
+conversationsRouter.get('/:id', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'conversation_id');
+  res.json({ conversation: serializeConversation(await getConversation(req.user!, id)) });
+}));
+
+conversationsRouter.get('/:id/messages', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'conversation_id');
+  res.json(await getHistory(req.user!, id, req.query.before, req.query.after, pageLimit(req.query.limit)));
+}));
+
+conversationsRouter.post('/:id/messages', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'conversation_id');
+  const entity = req.body?.entity && typeof req.body.entity === 'object'
+    ? { externalId: req.body.entity.external_id ?? req.body.entity.externalId }
+    : undefined;
+  const message = await createMessage(req.user!, id, {
+    body: req.body?.body,
+    clientMessageId: req.body?.client_message_id,
+    entity,
+  });
+  res.status(201).json({ message });
+}));

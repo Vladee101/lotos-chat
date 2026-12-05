@@ -1,0 +1,291 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import http, { type Server } from 'node:http';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import bcrypt from 'bcryptjs';
+import request from 'supertest';
+import { WebSocket } from 'ws';
+
+const databaseUrl = process.env.DATABASE_URL ?? 'postgresql://lotoschat:lotoschat@127.0.0.1:55432/lotoschat_test';
+const parsedDatabaseUrl = new URL(databaseUrl);
+if (!['127.0.0.1', 'localhost'].includes(parsedDatabaseUrl.hostname) || !parsedDatabaseUrl.pathname.endsWith('_test')) {
+  throw new Error('Интеграционные тесты запускаются только на локальной базе с суффиксом _test');
+}
+process.env.DATABASE_URL = databaseUrl;
+process.env.NODE_ENV = 'development';
+process.env.APP_ORIGIN = 'http://127.0.0.1:5173';
+process.env.SESSION_SECRET = 'integration-tests-only-session-secret';
+process.env.BPLUS_MOCK = 'true';
+process.env.BPLUS_OPEN_URL_TEMPLATE = 'https://lotos.b-plus.pro/contracts/{id}';
+
+const { createApp } = await import('../../src/server/app.js');
+const { pool } = await import('../../src/server/db/index.js');
+const { closeRealtime, handleUpgrade } = await import('../../src/server/realtime.js');
+
+const adminId = 'a1d5a7f5-19b0-403d-a0a9-28d98eb109a7';
+const employeeId = '4c60f206-2e35-4f4a-b0db-c8c7402f0c6f';
+const blockedUserId = '5b18b566-27c4-4c58-97ca-6c652f16a631';
+const password = 'IntegrationPass!2026';
+let server: Server;
+let adminAgent: ReturnType<typeof request.agent>;
+let employeeAgent: ReturnType<typeof request.agent>;
+let adminCsrf = '';
+let employeeCsrf = '';
+let generalId = '';
+
+async function login(agent: ReturnType<typeof request.agent>, loginValue: string) {
+  const response = await agent.post('/api/v1/auth/login').send({ login: loginValue, password });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.user.login, loginValue);
+  assert.equal(response.body.user.password_hash, undefined);
+  assert.ok(response.body.csrf_token);
+  return response.body.csrf_token as string;
+}
+
+before(async () => {
+  await pool.query('DROP SCHEMA public CASCADE');
+  await pool.query('CREATE SCHEMA public');
+  const migration = await readFile(path.resolve('migrations/001_initial.sql'), 'utf8');
+  await pool.query(migration);
+  const passwordHash = await bcrypt.hash(password, 4);
+  await pool.query(
+    `INSERT INTO users (id, login, display_name, password_hash, role)
+     VALUES ($1, 'admin', 'Администратор', $4, 'admin'),
+            ($2, 'employee', 'Сотрудник', $4, 'employee'),
+            ($3, 'blocked', 'Блокируемый сотрудник', $4, 'employee')`,
+    [adminId, employeeId, blockedUserId, passwordHash],
+  );
+
+  server = http.createServer(createApp());
+  server.on('upgrade', (req, socket, head) => { void handleUpgrade(req, socket, head); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  adminAgent = request.agent(server);
+  employeeAgent = request.agent(server);
+  adminCsrf = await login(adminAgent, 'admin');
+  employeeCsrf = await login(employeeAgent, 'employee');
+  const general = await employeeAgent.get('/api/v1/conversations/general');
+  assert.equal(general.status, 200);
+  generalId = general.body.conversation.id;
+});
+
+after(async () => {
+  await closeRealtime();
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  });
+  await pool.end();
+});
+
+test('health, обязательная авторизация и ограничение Origin', async () => {
+  const health = await request(server).get('/health');
+  assert.equal(health.status, 200);
+  assert.deepEqual(health.body, { status: 'ok', database: 'up' });
+  assert.equal((await request(server).get('/api/v1/conversations')).status, 401);
+  assert.equal((await request(server).post('/api/v1/auth/login').send({ login: 'admin', password: 'wrong' })).status, 401);
+  const wrongOrigin = await request(server).post('/api/v1/auth/login')
+    .set('Origin', 'https://attacker.example').send({ login: 'admin', password });
+  assert.equal(wrongOrigin.status, 403);
+  const restored = await employeeAgent.get('/api/v1/auth/me');
+  assert.equal(restored.status, 200);
+  assert.equal(restored.body.user.display_name, 'Сотрудник');
+  assert.equal(restored.body.user.displayName, undefined);
+});
+
+test('CSRF обязателен для изменения данных', async () => {
+  const response = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .send({ body: 'Без CSRF', client_message_id: 'missing-csrf-1' });
+  assert.equal(response.status, 403);
+  const wrongToken = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', 'wrong').send({ body: 'Без CSRF', client_message_id: 'missing-csrf-2' });
+  assert.equal(wrongToken.status, 403);
+});
+
+test('повторная отправка с тем же client_message_id не создаёт дубликат', async () => {
+  const payload = { body: '  <img src=x onerror=alert(1)>  ', client_message_id: 'employee-message-1' };
+  const first = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf).send(payload);
+  assert.equal(first.status, 201);
+  assert.equal(first.body.message.body, '<img src=x onerror=alert(1)>');
+  const repeated = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf).send(payload);
+  assert.equal(repeated.status, 201);
+  assert.equal(repeated.body.message.id, first.body.message.id);
+  const count = await pool.query('SELECT count(*) FROM messages WHERE author_id = $1 AND client_message_id = $2', [employeeId, payload.client_message_id]);
+  assert.equal(Number(count.rows[0].count), 1);
+});
+
+test('валидация сообщений и курсоров не приводит к внутренним ошибкам', async () => {
+  for (const payload of [
+    { body: '', client_message_id: 'empty-message-1' },
+    { body: 'x'.repeat(4001), client_message_id: 'long-message-1' },
+    { body: 'Текст', client_message_id: 'short' },
+  ]) {
+    const response = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+      .set('X-CSRF-Token', employeeCsrf).send(payload);
+    assert.equal(response.status, 422);
+  }
+  const malformedCursor = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`)
+    .query({ after: '2026-12-05T10:00:00.000Z|------------------------------------' });
+  assert.equal(malformedCursor.status, 422);
+});
+
+test('пагинация истории не дублирует и не пропускает сообщения', async () => {
+  const initial = await pool.query('SELECT count(*) FROM messages WHERE conversation_id = $1', [generalId]);
+  await pool.query(
+    `INSERT INTO messages (conversation_id, author_id, body, client_message_id, created_at)
+     SELECT $1, $2, 'Сообщение ' || n, 'pagination-' || n,
+            now() + (n * interval '1 millisecond') FROM generate_series(1, 55) AS n`,
+    [generalId, employeeId],
+  );
+  const ids = new Set<string>();
+  let beforeCursor: string | null = null;
+  let pages = 0;
+  do {
+    const response = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`)
+      .query(beforeCursor ? { limit: 20, before: beforeCursor } : { limit: 20 });
+    assert.equal(response.status, 200);
+    assert.ok(response.body.messages.length <= 20);
+    for (const message of response.body.messages) {
+      assert.equal(ids.has(message.id), false);
+      ids.add(message.id);
+    }
+    beforeCursor = response.body.has_more ? response.body.next_before : null;
+    pages += 1;
+  } while (beforeCursor && pages < 10);
+  assert.equal(beforeCursor, null);
+  assert.equal(ids.size, Number(initial.rows[0].count) + 55);
+  assert.equal(pages, Math.ceil(ids.size / 20));
+});
+
+test('поиск B+, внешняя ссылка и карточка договора', async () => {
+  const search = await employeeAgent.get('/api/v1/integrations/bplus/contracts').query({ q: 'ЛТ-2026/001' });
+  assert.equal(search.status, 200);
+  assert.deepEqual(search.body.contracts.map((contract: { id: string }) => contract.id), ['1001', '1002']);
+  const openUrl = await employeeAgent.get('/api/v1/integrations/bplus/contracts/1001/open-url');
+  assert.equal(openUrl.body.url, 'https://lotos.b-plus.pro/contracts/1001');
+  const card = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: '', client_message_id: 'contract-card-1', entity: { external_id: '1001' } });
+  assert.equal(card.status, 201);
+  assert.equal(card.body.message.entity.external_id, '1001');
+  assert.equal(card.body.message.entity.display_number, 'ЛТ-2026/001');
+});
+
+test('параллельное открытие договора создаёт ровно один чат', async () => {
+  const requests = Array.from({ length: 5 }, () => employeeAgent.post('/api/v1/integrations/bplus/contracts/1001/chat')
+    .set('X-CSRF-Token', employeeCsrf).send());
+  const responses = await Promise.all(requests);
+  for (const response of responses) assert.equal(response.status, 200);
+  const conversationId = responses[0].body.conversation_id;
+  assert.ok(responses.every((response) => response.body.conversation_id === conversationId));
+  const count = await pool.query("SELECT count(*) FROM contract_chats WHERE source = 'bplus' AND external_contract_id = '1001'");
+  assert.equal(Number(count.rows[0].count), 1);
+  const other = await employeeAgent.post('/api/v1/integrations/bplus/contracts/1002/chat')
+    .set('X-CSRF-Token', employeeCsrf).send();
+  assert.notEqual(other.body.conversation_id, conversationId);
+});
+
+test('архивирование сохраняет историю и запрещает отправку', async () => {
+  const opened = await employeeAgent.post('/api/v1/integrations/bplus/contracts/1003/chat')
+    .set('X-CSRF-Token', employeeCsrf).send();
+  const id = opened.body.conversation_id as string;
+  const sent = await employeeAgent.post(`/api/v1/conversations/${id}/messages`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'До архива', client_message_id: 'before-archive-1' });
+  assert.equal(sent.status, 201);
+  const archived = await adminAgent.patch(`/api/v1/admin/conversations/${id}`)
+    .set('X-CSRF-Token', adminCsrf).send({ archived: true });
+  assert.equal(archived.status, 200);
+  assert.ok(archived.body.archived_at);
+  assert.equal((await employeeAgent.get(`/api/v1/conversations/${id}/messages`)).status, 200);
+  const rejected = await employeeAgent.post(`/api/v1/conversations/${id}/messages`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'После архива', client_message_id: 'after-archive-1' });
+  assert.equal(rejected.status, 409);
+});
+
+test('администрирование, защита последнего администратора и блокировка сессий', async () => {
+  const forbidden = await employeeAgent.post('/api/v1/admin/users').set('X-CSRF-Token', employeeCsrf).send({});
+  assert.equal(forbidden.status, 403);
+  const lastAdmin = await adminAgent.patch(`/api/v1/admin/users/${adminId}`)
+    .set('X-CSRF-Token', adminCsrf).send({ is_active: false });
+  assert.equal(lastAdmin.status, 409);
+  const blockedAgent = request.agent(server);
+  await login(blockedAgent, 'blocked');
+  const blocked = await adminAgent.patch(`/api/v1/admin/users/${blockedUserId}`)
+    .set('X-CSRF-Token', adminCsrf).send({ is_active: false });
+  assert.equal(blocked.status, 200);
+  assert.equal((await blockedAgent.get('/api/v1/auth/me')).status, 401);
+  const sessions = await pool.query('SELECT count(*) FROM sessions WHERE user_id = $1', [blockedUserId]);
+  assert.equal(Number(sessions.rows[0].count), 0);
+  const audit = await adminAgent.get('/api/v1/admin/audit-log');
+  assert.equal(audit.status, 200);
+  assert.ok(audit.body.entries.some((entry: { action: string }) => entry.action === 'admin.user_updated'));
+});
+
+test('команда create-admin сохраняет имя и хеш пароля в правильных полях', async () => {
+  await promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/server/db/create-admin.ts'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      DATABASE_URL: databaseUrl,
+      ADMIN_LOGIN: 'created-admin',
+      ADMIN_PASSWORD: password,
+      ADMIN_DISPLAY_NAME: 'Созданный администратор',
+    },
+  });
+  const result = await pool.query("SELECT * FROM users WHERE login = 'created-admin'");
+  assert.equal(result.rowCount, 1);
+  assert.equal(result.rows[0].display_name, 'Созданный администратор');
+  assert.equal(result.rows[0].role, 'admin');
+  assert.notEqual(result.rows[0].password_hash, 'Созданный администратор');
+  assert.equal(await bcrypt.compare(password, result.rows[0].password_hash), true);
+});
+
+test('WebSocket доставляет новое сообщение авторизованному сотруднику', async () => {
+  const address = server.address() as AddressInfo;
+  const loginResponse = await fetch(`http://127.0.0.1:${address.port}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ login: 'employee', password }),
+  });
+  assert.equal(loginResponse.status, 200);
+  const cookie = loginResponse.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie);
+  const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/v1/realtime`, {
+    headers: { Cookie: cookie, Origin: process.env.APP_ORIGIN! },
+  });
+  await new Promise<void>((resolve, reject) => {
+    socket.once('open', resolve);
+    socket.once('error', reject);
+  });
+  const received = new Promise<{ event: string; message: { client_message_id: string } }>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Тайм-аут WebSocket')), 3000);
+    socket.on('message', (data) => {
+      const payload = JSON.parse(data.toString());
+      if (payload.message?.client_message_id === 'realtime-message-1') {
+        clearTimeout(timeout);
+        resolve(payload);
+      }
+    });
+  });
+  const sent = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'Realtime', client_message_id: 'realtime-message-1' });
+  assert.equal(sent.status, 201);
+  const event = await received;
+  assert.equal(event.event, 'message.created');
+  await new Promise<void>((resolve) => {
+    socket.once('close', () => resolve());
+    socket.close();
+  });
+});
+
+test('выход завершает сессию', async () => {
+  const agent = request.agent(server);
+  const csrf = await login(agent, 'employee');
+  assert.equal((await agent.post('/api/v1/auth/logout').set('X-CSRF-Token', csrf).send()).status, 200);
+  assert.equal((await agent.get('/api/v1/conversations')).status, 401);
+});
