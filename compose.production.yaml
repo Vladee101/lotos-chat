@@ -1,0 +1,71 @@
+services:
+  postgres:
+    image: postgres:16-bookworm
+    container_name: lotos-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "lotoschat", "-d", "lotoschat"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    mem_limit: 1g
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: lotos-chat:${APP_VERSION:-local}
+    container_name: lotos-chat-app
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      APP_ORIGIN: ${APP_ORIGIN:-https://lotos-group.online}
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in the environment file}
+      BCRYPT_ROUNDS: 12
+      BPLUS_BASE_URL: ${BPLUS_BASE_URL:-https://lotos.b-plus.pro/BpApi/index.php}
+      BPLUS_API_TOKEN: ${BPLUS_API_TOKEN:?Set BPLUS_API_TOKEN in the environment file}
+      BPLUS_OPEN_URL_TEMPLATE: ${BPLUS_OPEN_URL_TEMPLATE:-https://lotos.b-plus.pro/view_line2.php?table=181&line={id}&back_url=41gvwqAf}
+      BPLUS_WEB_HOST: ${BPLUS_WEB_HOST:-lotos.b-plus.pro}
+      BPLUS_TIMEOUT_MS: ${BPLUS_TIMEOUT_MS:-30000}
+      BPLUS_CONNECT_TIMEOUT_MS: ${BPLUS_CONNECT_TIMEOUT_MS:-15000}
+      BPLUS_MOCK: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    mem_limit: 768m
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  postgres_data:
+
+networks:
+  internal:
+    driver: bridge
