@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type UIEvent 
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../auth';
 import { api, formatTime, openContract, type Conversation, type Contract, type Message } from '../api';
+import { playMessageNotification } from '../notificationSound';
 import ContractSearch from './ContractSearch';
 import Shell from './Shell';
 
@@ -33,6 +34,7 @@ export default function ChatPage() {
   const selectedRef = useRef(selectedId);
   const currentRef = useRef(current);
   const messagesRef = useRef(messages);
+  const seenMessageIdsRef = useRef(new Set<string>());
   const syncRef = useRef<() => Promise<void>>(async () => {});
   const scrollRef = useRef<HTMLDivElement>(null);
   const pendingRef = useRef<{ body: string; entity?: unknown; id: string } | null>(null);
@@ -49,6 +51,9 @@ export default function ChatPage() {
   }, []);
 
   const receiveMessage = useCallback((message: Message) => {
+    const isNew = !seenMessageIdsRef.current.has(message.id);
+    seenMessageIdsRef.current.add(message.id);
+    if (isNew && message.author.id !== user?.id) playMessageNotification();
     setConversations((items) => items.map((item) => item.id === message.conversation_id ? {
       ...item,
       last_activity_at: message.created_at,
@@ -59,7 +64,7 @@ export default function ChatPage() {
     const nearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 100;
     setMessages((items) => mergeMessages(items, [message]));
     if (nearBottom) scrollBottom(); else setNewMessages(true);
-  }, [scrollBottom]);
+  }, [scrollBottom, user?.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -93,6 +98,7 @@ export default function ChatPage() {
       api<{ messages: Message[]; has_more: boolean; next_before: string | null }>(`/conversations/${selectedId}/messages?limit=50`),
     ]).then(([conversationResult, history]) => {
       if (cancelled) return;
+      for (const message of history.messages) seenMessageIdsRef.current.add(message.id);
       setCurrent(conversationResult.conversation);
       setMessages(history.messages);
       setHasMore(history.has_more);
