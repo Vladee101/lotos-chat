@@ -49,8 +49,10 @@ async function login(agent: ReturnType<typeof request.agent>, loginValue: string
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  const migration = await readFile(path.resolve('migrations/001_initial.sql'), 'utf8');
-  await pool.query(migration);
+  for (const name of ['001_initial.sql', '002_unread.sql']) {
+    const migration = await readFile(path.resolve('migrations', name), 'utf8');
+    await pool.query(migration);
+  }
   const passwordHash = await bcrypt.hash(password, 4);
   await pool.query(
     `INSERT INTO users (id, login, display_name, password_hash, role)
@@ -117,6 +119,49 @@ test('повторная отправка с тем же client_message_id не 
   assert.equal(repeated.body.message.id, first.body.message.id);
   const count = await pool.query('SELECT count(*) FROM messages WHERE author_id = $1 AND client_message_id = $2', [employeeId, payload.client_message_id]);
   assert.equal(Number(count.rows[0].count), 1);
+});
+
+test('непрочитанные сообщения учитываются для каждого пользователя и не откатываются старым маркером', async () => {
+  const first = await pool.query<{ id: string }>(
+    "SELECT id FROM messages WHERE author_id = $1 AND client_message_id = 'employee-message-1'",
+    [employeeId],
+  );
+  const initialRead = await adminAgent.post(`/api/v1/conversations/${generalId}/read`)
+    .set('X-CSRF-Token', adminCsrf).send({ message_id: first.rows[0].id });
+  assert.equal(initialRead.status, 200);
+  assert.equal(initialRead.body.conversation.unread_count, 0);
+
+  const incoming = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Непрочитанное сообщение', client_message_id: 'unread-message-1' });
+  assert.equal(incoming.status, 201);
+  const adminList = await adminAgent.get('/api/v1/conversations');
+  assert.equal(adminList.body.conversations.find((item: { id: string }) => item.id === generalId).unread_count, 1);
+  const employeeList = await employeeAgent.get('/api/v1/conversations');
+  assert.equal(employeeList.body.conversations.find((item: { id: string }) => item.id === generalId).unread_count, 0);
+
+  const latestId = incoming.body.message.id as string;
+  const repeatedRead = await adminAgent.post(`/api/v1/conversations/${generalId}/read`)
+    .set('X-CSRF-Token', adminCsrf).send({ message_id: latestId });
+  assert.equal(repeatedRead.body.conversation.unread_count, 0);
+  const olderRead = await adminAgent.post(`/api/v1/conversations/${generalId}/read`)
+    .set('X-CSRF-Token', adminCsrf).send({ message_id: first.rows[0].id });
+  assert.equal(olderRead.body.conversation.unread_count, 0);
+
+  const otherChat = await employeeAgent.post('/api/v1/integrations/bplus/contracts/1002/chat')
+    .set('X-CSRF-Token', employeeCsrf).send();
+  const foreignMarker = await adminAgent.post(`/api/v1/conversations/${otherChat.body.conversation_id}/read`)
+    .set('X-CSRF-Token', adminCsrf).send({ message_id: latestId });
+  assert.equal(foreignMarker.status, 422);
+
+  const own = await adminAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', adminCsrf)
+    .send({ body: 'Собственное сообщение', client_message_id: 'unread-own-message-1' });
+  assert.equal(own.status, 201);
+  const adminAfterOwn = await adminAgent.get(`/api/v1/conversations/${generalId}`);
+  assert.equal(adminAfterOwn.body.conversation.unread_count, 0);
+  const employeeAfterOwn = await employeeAgent.get(`/api/v1/conversations/${generalId}`);
+  assert.equal(employeeAfterOwn.body.conversation.unread_count, 1);
 });
 
 test('валидация сообщений и курсоров не приводит к внутренним ошибкам', async () => {

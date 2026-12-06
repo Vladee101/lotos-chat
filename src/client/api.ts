@@ -24,6 +24,7 @@ export interface Conversation {
   title: string;
   archived_at: string | null;
   last_activity_at: string;
+  unread_count: number;
   last_message?: { body: string; author_name: string; created_at: string } | null;
   contract?: { external_id: string; number: string; client_name: string } | null;
 }

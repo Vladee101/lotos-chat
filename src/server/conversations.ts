@@ -20,6 +20,7 @@ export function serializeConversation(row: Record<string, unknown>): Record<stri
     created_at: iso(row.created_at),
     archived_at: row.archived_at ? iso(row.archived_at) : null,
     last_activity_at: iso(row.last_activity_at),
+    unread_count: Number(row.unread_count ?? 0),
     last_message: row.last_message_id ? {
       id: row.last_message_id,
       body: row.last_message_body,
@@ -53,19 +54,28 @@ export function serializeMessage(row: Record<string, unknown>): Record<string, u
   };
 }
 
-const conversationFrom = `FROM conversations c
-  LEFT JOIN contract_chats cc ON cc.conversation_id = c.id
-  LEFT JOIN LATERAL (
-    SELECT m.id, m.body, m.created_at, u.display_name
-    FROM messages m JOIN users u ON u.id = m.author_id
-    WHERE m.conversation_id = c.id
-    ORDER BY m.created_at DESC, m.id DESC LIMIT 1
-  ) lm ON true`;
+function conversationFrom(userParameter: string): string {
+  return `FROM conversations c
+    LEFT JOIN contract_chats cc ON cc.conversation_id = c.id
+    LEFT JOIN conversation_reads cr ON cr.conversation_id = c.id AND cr.user_id = ${userParameter}
+    LEFT JOIN messages read_message ON read_message.id = cr.last_read_message_id
+    LEFT JOIN LATERAL (
+      SELECT m.id, m.body, m.created_at, u.display_name
+      FROM messages m JOIN users u ON u.id = m.author_id
+      WHERE m.conversation_id = c.id
+      ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+    ) lm ON true`;
+}
 
-function conversationColumns(): string {
+function conversationColumns(userParameter: string): string {
   return `c.*, cc.source, cc.external_contract_id, cc.contract_number, cc.client_name_snapshot,
     lm.id AS last_message_id, lm.body AS last_message_body, lm.created_at AS last_message_created_at,
-    lm.display_name AS last_message_author`;
+    lm.display_name AS last_message_author,
+    (SELECT COUNT(*)::integer FROM messages unread
+     WHERE unread.conversation_id = c.id AND unread.author_id <> ${userParameter}
+       AND (cr.last_read_message_id IS NULL
+            OR (unread.created_at, unread.id) > (read_message.created_at, read_message.id))
+    ) AS unread_count`;
 }
 
 async function authorizeConversation(db: DbClient, user: AuthUser, row: Record<string, unknown>): Promise<void> {
@@ -83,8 +93,8 @@ async function authorizeConversation(db: DbClient, user: AuthUser, row: Record<s
 
 export async function getConversation(user: AuthUser, conversationId: string, db: DbClient = pool): Promise<Record<string, unknown>> {
   const result = await db.query(
-    `SELECT ${conversationColumns()} ${conversationFrom} WHERE c.id = $1`,
-    [conversationId],
+    `SELECT ${conversationColumns('$2')} ${conversationFrom('$2')} WHERE c.id = $1`,
+    [conversationId, user.id],
   );
   const row = result.rows[0];
   if (!row) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
@@ -93,14 +103,14 @@ export async function getConversation(user: AuthUser, conversationId: string, db
 }
 
 export async function getGeneralConversation(user: AuthUser): Promise<Record<string, unknown>> {
-  const result = await pool.query(`SELECT ${conversationColumns()} ${conversationFrom} WHERE c.type = 'general'`);
+  const result = await pool.query("SELECT id FROM conversations WHERE type = 'general'");
   if (!result.rows[0]) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Общий чат не найден');
   return getConversation(user, result.rows[0].id);
 }
 
 export async function listConversations(user: AuthUser, includeArchived = true): Promise<Record<string, unknown>[]> {
   const result = await pool.query(
-    `SELECT ${conversationColumns()} ${conversationFrom}
+    `SELECT ${conversationColumns('$1')} ${conversationFrom('$1')}
      WHERE c.access_type = 'all_employees' OR $2 = 'admin' OR EXISTS (
        SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id = c.id AND cp.user_id = $1
      )
@@ -121,6 +131,33 @@ export async function getMessageById(db: DbClient, messageId: string): Promise<R
   );
   if (!result.rows[0]) throw errors.notFound('MESSAGE_NOT_FOUND', 'Сообщение не найдено');
   return serializeMessage(result.rows[0]);
+}
+
+async function saveReadMarker(db: DbClient, userId: string, conversationId: string, messageId: string): Promise<void> {
+  await db.query(
+    `INSERT INTO conversation_reads (user_id, conversation_id, last_read_message_id)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (user_id, conversation_id) DO UPDATE
+     SET last_read_message_id = EXCLUDED.last_read_message_id, updated_at = now()
+     WHERE EXISTS (
+       SELECT 1 FROM messages previous CROSS JOIN messages incoming
+       WHERE previous.id = conversation_reads.last_read_message_id
+         AND incoming.id = EXCLUDED.last_read_message_id
+         AND (previous.created_at, previous.id) < (incoming.created_at, incoming.id)
+     )`,
+    [userId, conversationId, messageId],
+  );
+}
+
+export async function markConversationRead(user: AuthUser, conversationId: string, messageId: string): Promise<Record<string, unknown>> {
+  await getConversation(user, conversationId);
+  const message = await pool.query(
+    'SELECT id FROM messages WHERE id = $1 AND conversation_id = $2',
+    [messageId, conversationId],
+  );
+  if (!message.rows[0]) throw errors.validation('Сообщение не принадлежит чату');
+  await saveReadMarker(pool, user.id, conversationId, messageId);
+  return getConversation(user, conversationId);
 }
 
 interface Cursor {
@@ -246,6 +283,7 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
         [id, contract.id, contract.number, contract.clientName],
       );
     }
+    await saveReadMarker(client, user.id, conversationId, id);
     await client.query('UPDATE conversations SET last_activity_at = now() WHERE id = $1', [conversationId]);
     return id;
   }).catch(async (error) => {

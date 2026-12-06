@@ -6,6 +6,7 @@ import {
   getGeneralConversation,
   getHistory,
   listConversations,
+  markConversationRead,
   serializeConversation,
 } from '../conversations.js';
 import { asyncRoute } from '../http.js';
@@ -34,6 +35,13 @@ conversationsRouter.get('/:id', asyncRoute(async (req, res) => {
 conversationsRouter.get('/:id/messages', asyncRoute(async (req, res) => {
   const id = uuid(req.params.id, 'conversation_id');
   res.json(await getHistory(req.user!, id, req.query.before, req.query.after, pageLimit(req.query.limit)));
+}));
+
+conversationsRouter.post('/:id/read', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'conversation_id');
+  const messageId = uuid(req.body?.message_id, 'message_id');
+  const conversation = await markConversationRead(req.user!, id, messageId);
+  res.json({ conversation: serializeConversation(conversation) });
 }));
 
 conversationsRouter.post('/:id/messages', asyncRoute(async (req, res) => {

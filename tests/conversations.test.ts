@@ -12,6 +12,7 @@ test('serializeConversation сохраняет снимок договора и 
     created_at: createdAt,
     archived_at: null,
     last_activity_at: createdAt,
+    unread_count: '3',
     last_message_id: '5b18b566-27c4-4c58-97ca-6c652f16a631',
     last_message_body: 'Текст',
     last_message_author: 'Сотрудник',
@@ -22,6 +23,7 @@ test('serializeConversation сохраняет снимок договора и 
     client_name_snapshot: 'Клиент',
   });
   assert.equal(result.created_at, createdAt.toISOString());
+  assert.equal(result.unread_count, 3);
   assert.deepEqual(result.contract, { source: 'bplus', external_id: '1001', number: 'Д-1', client_name: 'Клиент' });
   assert.equal((result.last_message as Record<string, unknown>).body, 'Текст');
 });
