@@ -10,7 +10,8 @@
     "migrate": "node dist/server/db/migrate.js",
     "create-admin": "node dist/server/db/create-admin.js",
     "test": "node --import tsx --test tests/*.test.ts",
-    "test:integration": "node --import tsx --test tests/integration/*.test.ts"
+    "test:integration": "node --import tsx --test tests/integration/*.test.ts",
+    "test:load": "node tests/load/realtime.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
