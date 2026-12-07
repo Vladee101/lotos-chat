@@ -29,6 +29,7 @@ const { closeRealtime, handleUpgrade } = await import('../../src/server/realtime
 const adminId = 'a1d5a7f5-19b0-403d-a0a9-28d98eb109a7';
 const employeeId = '4c60f206-2e35-4f4a-b0db-c8c7402f0c6f';
 const blockedUserId = '5b18b566-27c4-4c58-97ca-6c652f16a631';
+const passwordUserId = '3a56cd0e-b168-4a43-a697-fb093cd04b6a';
 const password = 'IntegrationPass!2026';
 let server: Server;
 let adminAgent: ReturnType<typeof request.agent>;
@@ -46,6 +47,44 @@ async function login(agent: ReturnType<typeof request.agent>, loginValue: string
   return response.body.csrf_token as string;
 }
 
+async function fetchLogin(loginValue: string) {
+  const address = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const response = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ login: loginValue, password }),
+  });
+  assert.equal(response.status, 200);
+  const cookie = response.headers.get('set-cookie')?.split(';')[0];
+  const payload = await response.json();
+  assert.ok(cookie);
+  assert.ok(payload.csrf_token);
+  return { baseUrl, cookie, csrfToken: payload.csrf_token as string };
+}
+
+async function openRealtime(cookie: string) {
+  const address = server.address() as AddressInfo;
+  const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/v1/realtime`, {
+    headers: { Cookie: cookie, Origin: process.env.APP_ORIGIN! },
+  });
+  await new Promise<void>((resolve, reject) => {
+    socket.once('open', resolve);
+    socket.once('error', reject);
+  });
+  return socket;
+}
+
+function realtimeClosed(socket: WebSocket): Promise<{ code: number; reason: string }> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Тайм-аут закрытия WebSocket')), 3000);
+    socket.once('close', (code, reason) => {
+      clearTimeout(timeout);
+      resolve({ code, reason: reason.toString() });
+    });
+  });
+}
+
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
@@ -58,8 +97,9 @@ before(async () => {
     `INSERT INTO users (id, login, display_name, password_hash, role)
      VALUES ($1, 'admin', 'Администратор', $4, 'admin'),
             ($2, 'employee', 'Сотрудник', $4, 'employee'),
-            ($3, 'blocked', 'Блокируемый сотрудник', $4, 'employee')`,
-    [adminId, employeeId, blockedUserId, passwordHash],
+            ($3, 'blocked', 'Блокируемый сотрудник', $4, 'employee'),
+            ($5, 'password-user', 'Смена пароля', $4, 'employee')`,
+    [adminId, employeeId, blockedUserId, passwordHash, passwordUserId],
   );
 
   server = http.createServer(createApp());
@@ -291,22 +331,8 @@ test('команда create-admin сохраняет имя и хеш парол
 });
 
 test('WebSocket доставляет новое сообщение авторизованному сотруднику', async () => {
-  const address = server.address() as AddressInfo;
-  const loginResponse = await fetch(`http://127.0.0.1:${address.port}/api/v1/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ login: 'employee', password }),
-  });
-  assert.equal(loginResponse.status, 200);
-  const cookie = loginResponse.headers.get('set-cookie')?.split(';')[0];
-  assert.ok(cookie);
-  const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/v1/realtime`, {
-    headers: { Cookie: cookie, Origin: process.env.APP_ORIGIN! },
-  });
-  await new Promise<void>((resolve, reject) => {
-    socket.once('open', resolve);
-    socket.once('error', reject);
-  });
+  const { cookie } = await fetchLogin('employee');
+  const socket = await openRealtime(cookie);
   const received = new Promise<{ event: string; message: { client_message_id: string } }>((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('Тайм-аут WebSocket')), 3000);
     socket.on('message', (data) => {
@@ -328,9 +354,39 @@ test('WebSocket доставляет новое сообщение автори�
   });
 });
 
-test('выход завершает сессию', async () => {
-  const agent = request.agent(server);
-  const csrf = await login(agent, 'employee');
-  assert.equal((await agent.post('/api/v1/auth/logout').set('X-CSRF-Token', csrf).send()).status, 200);
-  assert.equal((await agent.get('/api/v1/conversations')).status, 401);
+test('выход завершает сессию и realtime-соединение', async () => {
+  const { baseUrl, cookie, csrfToken } = await fetchLogin('employee');
+  const socket = await openRealtime(cookie);
+  const closed = realtimeClosed(socket);
+  const logout = await fetch(`${baseUrl}/api/v1/auth/logout`, {
+    method: 'POST',
+    headers: { Cookie: cookie, 'X-CSRF-Token': csrfToken },
+  });
+  assert.equal(logout.status, 200);
+  assert.deepEqual(await closed, { code: 1008, reason: 'Session closed' });
+  const me = await fetch(`${baseUrl}/api/v1/auth/me`, { headers: { Cookie: cookie } });
+  assert.equal(me.status, 401);
+});
+
+test('смена пароля отзывает другие realtime-сессии и сохраняет текущую', async () => {
+  const current = await fetchLogin('password-user');
+  const other = await fetchLogin('password-user');
+  const currentSocket = await openRealtime(current.cookie);
+  const otherSocket = await openRealtime(other.cookie);
+  const otherClosed = realtimeClosed(otherSocket);
+  const changed = await fetch(`${current.baseUrl}/api/v1/auth/change-password`, {
+    method: 'POST',
+    headers: { Cookie: current.cookie, 'X-CSRF-Token': current.csrfToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ current_password: password, new_password: 'UpdatedIntegrationPass!2026' }),
+  });
+  assert.equal(changed.status, 200);
+  assert.deepEqual(await otherClosed, { code: 1008, reason: 'Session revoked' });
+  assert.equal(currentSocket.readyState, WebSocket.OPEN);
+  const currentMe = await fetch(`${current.baseUrl}/api/v1/auth/me`, { headers: { Cookie: current.cookie } });
+  const otherMe = await fetch(`${other.baseUrl}/api/v1/auth/me`, { headers: { Cookie: other.cookie } });
+  assert.equal(currentMe.status, 200);
+  assert.equal(otherMe.status, 401);
+  const currentClosed = realtimeClosed(currentSocket);
+  currentSocket.close();
+  await currentClosed;
 });

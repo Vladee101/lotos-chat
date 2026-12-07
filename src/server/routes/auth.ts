@@ -7,7 +7,7 @@ import { config } from '../config.js';
 import { pool } from '../db/index.js';
 import { AppError, errors } from '../errors.js';
 import { asyncRoute } from '../http.js';
-import { broadcastUser } from '../realtime.js';
+import { broadcastUser, closeOtherRealtimeSessions, closeRealtimeSession } from '../realtime.js';
 
 export const authRouter = Router();
 const dummyHash = bcrypt.hashSync('invalid-password', 12);
@@ -57,6 +57,7 @@ authRouter.get('/me', requireAuth, (req, res) => {
 
 authRouter.post('/logout', requireAuth, requireCsrf, asyncRoute(async (req, res) => {
   await pool.query('DELETE FROM sessions WHERE id = $1', [req.session?.id]);
+  closeRealtimeSession(req.session?.id ?? '');
   clearSessionCookie(res);
   res.json({ ok: true });
 }));
@@ -74,7 +75,8 @@ authRouter.post('/change-password', requireAuth, requireCsrf, asyncRoute(async (
   const passwordHash = await bcrypt.hash(newPassword, config.bcryptRounds);
   await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, req.user?.id]);
   await pool.query('DELETE FROM sessions WHERE user_id = $1 AND id <> $2', [req.user?.id, req.session?.id]);
-  await audit(req, 'user.password_changed', 'user', req.user?.id ?? null);
   broadcastUser('user.password_changed', req.user?.id ?? '');
+  closeOtherRealtimeSessions(req.user?.id ?? '', req.session?.id ?? '');
+  await audit(req, 'user.password_changed', 'user', req.user?.id ?? null);
   res.json({ ok: true });
 }));

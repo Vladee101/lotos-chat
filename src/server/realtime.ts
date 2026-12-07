@@ -8,6 +8,7 @@ import { pool } from './db/index.js';
 
 interface ClientSocket extends WebSocket {
   userId?: string;
+  sessionId?: string;
 }
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
@@ -25,6 +26,7 @@ export async function handleUpgrade(req: IncomingMessage, socket: Duplex, head: 
     if (!resolved) throw new Error('Unauthorized');
     wss.handleUpgrade(req, socket, head, (ws: ClientSocket) => {
       ws.userId = resolved.user.id;
+      ws.sessionId = resolved.session.id;
       wss.emit('connection', ws, req);
     });
   } catch {
@@ -55,6 +57,18 @@ export function broadcastUser(event: string, userId: string, payload: Record<str
     if (client.userId !== userId) continue;
     if (event === 'user.deactivated') client.close(1008, 'User deactivated');
     else if (client.readyState === WebSocket.OPEN) client.send(message);
+  }
+}
+
+export function closeRealtimeSession(sessionId: string): void {
+  for (const client of wss.clients as Set<ClientSocket>) {
+    if (client.sessionId === sessionId) client.close(1008, 'Session closed');
+  }
+}
+
+export function closeOtherRealtimeSessions(userId: string, currentSessionId: string): void {
+  for (const client of wss.clients as Set<ClientSocket>) {
+    if (client.userId === userId && client.sessionId !== currentSessionId) client.close(1008, 'Session revoked');
   }
 }
 
