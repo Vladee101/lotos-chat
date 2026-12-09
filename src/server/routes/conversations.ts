@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { requireAuth, requireCsrf } from '../auth.js';
 import {
   createMessage,
+  deleteMessage,
+  editMessage,
   getConversation,
   getGeneralConversation,
   getHistory,
@@ -55,4 +57,18 @@ conversationsRouter.post('/:id/messages', asyncRoute(async (req, res) => {
     entity,
   });
   res.status(201).json({ message });
+}));
+
+conversationsRouter.patch('/:id/messages/:messageId', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'conversation_id');
+  const messageId = uuid(req.params.messageId, 'message_id');
+  const result = await editMessage(req.user!, id, messageId, req.body?.body);
+  res.json(result);
+}));
+
+conversationsRouter.delete('/:id/messages/:messageId', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'conversation_id');
+  const messageId = uuid(req.params.messageId, 'message_id');
+  const result = await deleteMessage(req.user!, id, messageId);
+  res.json(result);
 }));

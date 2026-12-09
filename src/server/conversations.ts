@@ -23,9 +23,11 @@ export function serializeConversation(row: Record<string, unknown>): Record<stri
     unread_count: Number(row.unread_count ?? 0),
     last_message: row.last_message_id ? {
       id: row.last_message_id,
-      body: row.last_message_body,
+      body: row.last_message_deleted_at ? '' : row.last_message_body,
       author_name: row.last_message_author,
       created_at: iso(row.last_message_created_at),
+      edited_at: row.last_message_edited_at ? iso(row.last_message_edited_at) : null,
+      deleted_at: row.last_message_deleted_at ? iso(row.last_message_deleted_at) : null,
     } : null,
     contract: row.external_contract_id ? {
       source: row.source,
@@ -37,14 +39,17 @@ export function serializeConversation(row: Record<string, unknown>): Record<stri
 }
 
 export function serializeMessage(row: Record<string, unknown>): Record<string, unknown> {
+  const deleted = Boolean(row.deleted_at);
   return {
     id: row.id,
     conversation_id: row.conversation_id,
-    body: row.body,
+    body: deleted ? '' : row.body,
     client_message_id: row.client_message_id,
     created_at: iso(row.created_at),
+    edited_at: row.edited_at ? iso(row.edited_at) : null,
+    deleted_at: row.deleted_at ? iso(row.deleted_at) : null,
     author: { id: row.author_id, display_name: row.author_name },
-    entity: row.external_entity_id ? {
+    entity: !deleted && row.external_entity_id ? {
       source: row.source,
       type: row.entity_type,
       external_id: row.external_entity_id,
@@ -60,7 +65,7 @@ function conversationFrom(userParameter: string): string {
     LEFT JOIN conversation_reads cr ON cr.conversation_id = c.id AND cr.user_id = ${userParameter}
     LEFT JOIN messages read_message ON read_message.id = cr.last_read_message_id
     LEFT JOIN LATERAL (
-      SELECT m.id, m.body, m.created_at, u.display_name
+      SELECT m.id, m.body, m.created_at, m.edited_at, m.deleted_at, u.display_name
       FROM messages m JOIN users u ON u.id = m.author_id
       WHERE m.conversation_id = c.id
       ORDER BY m.created_at DESC, m.id DESC LIMIT 1
@@ -70,9 +75,11 @@ function conversationFrom(userParameter: string): string {
 function conversationColumns(userParameter: string): string {
   return `c.*, cc.source, cc.external_contract_id, cc.contract_number, cc.client_name_snapshot,
     lm.id AS last_message_id, lm.body AS last_message_body, lm.created_at AS last_message_created_at,
+    lm.edited_at AS last_message_edited_at, lm.deleted_at AS last_message_deleted_at,
     lm.display_name AS last_message_author,
     (SELECT COUNT(*)::integer FROM messages unread
      WHERE unread.conversation_id = c.id AND unread.author_id <> ${userParameter}
+       AND unread.deleted_at IS NULL
        AND (cr.last_read_message_id IS NULL
             OR (unread.created_at, unread.id) > (read_message.created_at, read_message.id))
     ) AS unread_count`;
@@ -100,6 +107,15 @@ export async function getConversation(user: AuthUser, conversationId: string, db
   if (!row) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
   await authorizeConversation(db, user, row);
   return row;
+}
+
+async function getConversationSnapshot(userId: string, conversationId: string): Promise<Record<string, unknown>> {
+  const result = await pool.query(
+    `SELECT ${conversationColumns('$2')} ${conversationFrom('$2')} WHERE c.id = $1`,
+    [conversationId, userId],
+  );
+  if (!result.rows[0]) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
+  return serializeConversation(result.rows[0]);
 }
 
 export async function getGeneralConversation(user: AuthUser): Promise<Record<string, unknown>> {
@@ -300,6 +316,80 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
   const message = await getMessageById(pool, messageId);
   await broadcastConversation('message.created', conversationId, { message });
   return message;
+}
+
+async function mutateMessage(
+  user: AuthUser,
+  conversationId: string,
+  messageId: string,
+  inputBody: unknown,
+  remove: boolean,
+): Promise<Record<string, unknown>> {
+  let body = '';
+  if (!remove) {
+    if (typeof inputBody !== 'string') throw errors.validation('Некорректный текст сообщения');
+    body = inputBody.replace(/\r\n?/g, '\n').trim();
+    if (body.length > 4000) throw errors.validation('Сообщение не должно превышать 4000 символов');
+  }
+  await withTransaction(async (client: PoolClient) => {
+    const conversationResult = await client.query(
+      'SELECT * FROM conversations WHERE id = $1 FOR UPDATE',
+      [conversationId],
+    );
+    const conversation = conversationResult.rows[0];
+    if (!conversation) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
+    const participant = conversation.access_type === 'participants' && user.role !== 'admin'
+      ? await isParticipant(client, conversationId, user.id) : false;
+    if (!canViewConversation(user, { accessType: conversation.access_type }, participant)) {
+      throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
+    }
+    if (!canSendMessage(user, {
+      accessType: conversation.access_type,
+      archivedAt: conversation.archived_at ? iso(conversation.archived_at) : null,
+    }, participant)) throw new Error('ARCHIVED');
+
+    const messageResult = await client.query(
+      'SELECT * FROM messages WHERE id = $1 AND conversation_id = $2 FOR UPDATE',
+      [messageId, conversationId],
+    );
+    const message = messageResult.rows[0];
+    if (!message || message.deleted_at) throw errors.notFound('MESSAGE_NOT_FOUND', 'Сообщение не найдено');
+    if (message.author_id !== user.id) throw errors.access();
+
+    if (remove) {
+      await client.query('UPDATE messages SET body = $1, deleted_at = now() WHERE id = $2', ['', messageId]);
+      await client.query('DELETE FROM message_entity_links WHERE message_id = $1', [messageId]);
+      return;
+    }
+    const entity = await client.query('SELECT 1 FROM message_entity_links WHERE message_id = $1', [messageId]);
+    if (!entity.rows[0] && !body) throw errors.validation('Сообщение должно содержать от 1 до 4000 символов');
+    await client.query('UPDATE messages SET body = $1, edited_at = now() WHERE id = $2', [body, messageId]);
+  }).catch((error) => {
+    if (error instanceof Error && error.message === 'ARCHIVED') {
+      throw errors.conflict('Чат переведён в архив. Изменение сообщений недоступно');
+    }
+    throw error;
+  });
+  const message = await getMessageById(pool, messageId);
+  const conversation = serializeConversation(await getConversation(user, conversationId));
+  const snapshots = new Map<string, Promise<Record<string, unknown>>>([[user.id, Promise.resolve(conversation)]]);
+  await broadcastConversation(remove ? 'message.deleted' : 'message.updated', conversationId, (userId) => {
+    let snapshot = snapshots.get(userId);
+    if (!snapshot) {
+      snapshot = getConversationSnapshot(userId, conversationId);
+      snapshots.set(userId, snapshot);
+    }
+    return snapshot.then((recipientConversation) => ({ message, conversation: recipientConversation }));
+  });
+  return { message, conversation };
+}
+
+export function editMessage(user: AuthUser, conversationId: string, messageId: string, body: unknown) {
+  return mutateMessage(user, conversationId, messageId, body, false);
+}
+
+export function deleteMessage(user: AuthUser, conversationId: string, messageId: string) {
+  return mutateMessage(user, conversationId, messageId, undefined, true);
 }
 
 export async function findOrCreateContractChat(user: AuthUser, externalId: string): Promise<Record<string, unknown>> {

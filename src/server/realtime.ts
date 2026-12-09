@@ -39,15 +39,19 @@ wss.on('connection', (ws: ClientSocket) => {
   ws.on('error', () => ws.terminate());
 });
 
+type ConversationPayload = Record<string, unknown>
+  | ((userId: string) => Record<string, unknown> | Promise<Record<string, unknown>>);
+
 export async function broadcastConversation(
   event: string,
   conversationId: string,
-  payload: Record<string, unknown>,
+  payload: ConversationPayload,
 ): Promise<void> {
-  const message = JSON.stringify({ event, conversation_id: conversationId, ...payload });
   await Promise.all(Array.from(wss.clients).map(async (client: ClientSocket) => {
     if (client.readyState !== WebSocket.OPEN || !client.userId) return;
-    if (await canAccessConversationId(pool, client.userId, conversationId)) client.send(message);
+    if (!await canAccessConversationId(pool, client.userId, conversationId)) return;
+    const data = typeof payload === 'function' ? await payload(client.userId) : payload;
+    client.send(JSON.stringify({ event, conversation_id: conversationId, ...data }));
   }));
 }
 

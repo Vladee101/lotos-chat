@@ -85,10 +85,27 @@ function realtimeClosed(socket: WebSocket): Promise<{ code: number; reason: stri
   });
 }
 
+function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      socket.off('message', onMessage);
+      reject(new Error('Тайм-аут WebSocket'));
+    }, 3000);
+    const onMessage = (data: import('ws').RawData) => {
+      const payload = JSON.parse(data.toString()) as T;
+      if (!matches(payload)) return;
+      clearTimeout(timeout);
+      socket.off('message', onMessage);
+      resolve(payload);
+    };
+    socket.on('message', onMessage);
+  });
+}
+
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
     await pool.query(migration);
   }
@@ -219,6 +236,91 @@ test('валидация сообщений и курсоров не приво�
   assert.equal(malformedCursor.status, 422);
 });
 
+test('автор редактирует только своё сообщение с нормализацией текста', async () => {
+  const created = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Исходный текст', client_message_id: 'edit-message-1' });
+  assert.equal(created.status, 201);
+  const messageId = created.body.message.id as string;
+
+  const withoutCsrf = await employeeAgent.patch(`/api/v1/conversations/${generalId}/messages/${messageId}`)
+    .send({ body: 'Без CSRF' });
+  assert.equal(withoutCsrf.status, 403);
+  const foreignEdit = await adminAgent.patch(`/api/v1/conversations/${generalId}/messages/${messageId}`)
+    .set('X-CSRF-Token', adminCsrf).send({ body: 'Чужое изменение' });
+  assert.equal(foreignEdit.status, 403);
+  const foreignDelete = await adminAgent.delete(`/api/v1/conversations/${generalId}/messages/${messageId}`)
+    .set('X-CSRF-Token', adminCsrf);
+  assert.equal(foreignDelete.status, 403);
+
+  const edited = await employeeAgent.patch(`/api/v1/conversations/${generalId}/messages/${messageId}`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: '  Изменено\r\nстрока  ' });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.body.message.id, messageId);
+  assert.equal(edited.body.message.body, 'Изменено\nстрока');
+  assert.ok(edited.body.message.edited_at);
+  assert.equal(edited.body.message.deleted_at, null);
+  assert.equal(edited.body.conversation.id, generalId);
+  assert.equal(edited.body.conversation.last_message.body, 'Изменено\nстрока');
+
+  const empty = await employeeAgent.patch(`/api/v1/conversations/${generalId}/messages/${messageId}`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: '   ' });
+  assert.equal(empty.status, 422);
+  const tooLong = await employeeAgent.patch(`/api/v1/conversations/${generalId}/messages/${messageId}`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'x'.repeat(4001) });
+  assert.equal(tooLong.status, 422);
+
+  const history = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`).query({ limit: 100 });
+  assert.equal(history.body.messages.find((item: { id: string }) => item.id === messageId).body, 'Изменено\nстрока');
+});
+
+test('мягкое удаление очищает карточку, сохраняет историю и пересчитывает непрочитанные', async () => {
+  const card = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Комментарий', client_message_id: 'delete-card-1', entity: { external_id: '1001' } });
+  assert.equal(card.status, 201);
+  const cardId = card.body.message.id as string;
+  const removed = await employeeAgent.delete(`/api/v1/conversations/${generalId}/messages/${cardId}`)
+    .set('X-CSRF-Token', employeeCsrf);
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.message.body, '');
+  assert.equal(removed.body.message.entity, null);
+  assert.ok(removed.body.message.deleted_at);
+  assert.equal(removed.body.conversation.last_message.id, cardId);
+  assert.equal(removed.body.conversation.last_message.body, '');
+  assert.ok(removed.body.conversation.last_message.deleted_at);
+
+  const stored = await pool.query('SELECT body, deleted_at FROM messages WHERE id = $1', [cardId]);
+  assert.equal(stored.rows[0].body, '');
+  assert.ok(stored.rows[0].deleted_at);
+  const links = await pool.query('SELECT count(*) FROM message_entity_links WHERE message_id = $1', [cardId]);
+  assert.equal(Number(links.rows[0].count), 0);
+  const history = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`).query({ limit: 100 });
+  const tombstone = history.body.messages.find((item: { id: string }) => item.id === cardId);
+  assert.equal(tombstone.body, '');
+  assert.equal(tombstone.entity, null);
+  assert.ok(tombstone.deleted_at);
+
+  const repeatedDelete = await employeeAgent.delete(`/api/v1/conversations/${generalId}/messages/${cardId}`)
+    .set('X-CSRF-Token', employeeCsrf);
+  assert.equal(repeatedDelete.status, 404);
+  const editDeleted = await employeeAgent.patch(`/api/v1/conversations/${generalId}/messages/${cardId}`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'Восстановление' });
+  assert.equal(editDeleted.status, 404);
+
+  const before = await adminAgent.get(`/api/v1/conversations/${generalId}`);
+  const unread = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Удаляемое непрочитанное', client_message_id: 'delete-unread-1' });
+  const afterCreate = await adminAgent.get(`/api/v1/conversations/${generalId}`);
+  assert.equal(afterCreate.body.conversation.unread_count, before.body.conversation.unread_count + 1);
+  const deletedUnread = await employeeAgent.delete(`/api/v1/conversations/${generalId}/messages/${unread.body.message.id}`)
+    .set('X-CSRF-Token', employeeCsrf);
+  assert.equal(deletedUnread.status, 200);
+  const afterDelete = await adminAgent.get(`/api/v1/conversations/${generalId}`);
+  assert.equal(afterDelete.body.conversation.unread_count, before.body.conversation.unread_count);
+});
+
 test('пагинация истории не дублирует и не пропускает сообщения', async () => {
   const initial = await pool.query('SELECT count(*) FROM messages WHERE conversation_id = $1', [generalId]);
   await pool.query(
@@ -290,6 +392,12 @@ test('архивирование сохраняет историю и запре
   const rejected = await employeeAgent.post(`/api/v1/conversations/${id}/messages`)
     .set('X-CSRF-Token', employeeCsrf).send({ body: 'После архива', client_message_id: 'after-archive-1' });
   assert.equal(rejected.status, 409);
+  const rejectedEdit = await employeeAgent.patch(`/api/v1/conversations/${id}/messages/${sent.body.message.id}`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'Изменение в архиве' });
+  assert.equal(rejectedEdit.status, 409);
+  const rejectedDelete = await employeeAgent.delete(`/api/v1/conversations/${id}/messages/${sent.body.message.id}`)
+    .set('X-CSRF-Token', employeeCsrf);
+  assert.equal(rejectedDelete.status, 409);
 });
 
 test('администрирование, защита последнего администратора и блокировка сессий', async () => {
@@ -348,6 +456,42 @@ test('WebSocket доставляет новое сообщение автори�
   assert.equal(sent.status, 201);
   const event = await received;
   assert.equal(event.event, 'message.created');
+  await new Promise<void>((resolve) => {
+    socket.once('close', () => resolve());
+    socket.close();
+  });
+});
+
+test('WebSocket доставляет редактирование и удаление с персональным счётчиком', async () => {
+  type MutationEvent = {
+    event: string;
+    message: { id: string; body: string; deleted_at: string | null };
+    conversation: { unread_count: number };
+  };
+  const { cookie } = await fetchLogin('admin');
+  const socket = await openRealtime(cookie);
+  const before = await adminAgent.get(`/api/v1/conversations/${generalId}`);
+  const created = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'До realtime-изменения', client_message_id: 'realtime-edit-1' });
+  const messageId = created.body.message.id as string;
+
+  const updatedPromise = waitForRealtime<MutationEvent>(socket, (payload) => payload.event === 'message.updated' && payload.message?.id === messageId);
+  const updated = await employeeAgent.patch(`/api/v1/conversations/${generalId}/messages/${messageId}`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'После realtime-изменения' });
+  assert.equal(updated.status, 200);
+  const updatedEvent = await updatedPromise;
+  assert.equal(updatedEvent.message.body, 'После realtime-изменения');
+  assert.equal(updatedEvent.conversation.unread_count, before.body.conversation.unread_count + 1);
+
+  const deletedPromise = waitForRealtime<MutationEvent>(socket, (payload) => payload.event === 'message.deleted' && payload.message?.id === messageId);
+  const deleted = await employeeAgent.delete(`/api/v1/conversations/${generalId}/messages/${messageId}`)
+    .set('X-CSRF-Token', employeeCsrf);
+  assert.equal(deleted.status, 200);
+  const deletedEvent = await deletedPromise;
+  assert.equal(deletedEvent.message.body, '');
+  assert.ok(deletedEvent.message.deleted_at);
+  assert.equal(deletedEvent.conversation.unread_count, before.body.conversation.unread_count);
   await new Promise<void>((resolve) => {
     socket.once('close', () => resolve());
     socket.close();

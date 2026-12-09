@@ -52,6 +52,8 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .button:active:not(:disabled) { transform: translateY(1px); }
 .button-primary { background: var(--green); color: #fff; }
 .button-primary:hover:not(:disabled) { background: var(--green-dark); }
+.button-danger { background: var(--danger); color: #fff; }
+.button-danger:hover:not(:disabled) { background: #963a32; }
 .button-secondary { background: #fff; border-color: var(--line); color: var(--green-dark); }
 .button-secondary:hover:not(:disabled) { background: var(--green-soft); border-color: #b9cdc4; }
 .button-full { width: 100%; }
@@ -166,6 +168,15 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .message.own .message-meta { justify-content: flex-end; }
 .message-text { background: #fff; border: 1px solid #e1e7e2; border-radius: 4px 13px 13px 13px; padding: 11px 14px; font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 1px 2px rgba(30,50,40,.025); }
 .message.own .message-text { background: #e1ede6; border-color: #d4e3d8; border-radius: 13px 4px 13px 13px; }
+.edited-label { color: #94a099; font-size: 10px; }
+.message.own .message-deleted { background: #edf1ed; border-color: #dde4df; }
+.message-deleted { color: var(--muted); font-style: italic; }
+.message-actions { display: flex; gap: 13px; margin: 5px 3px 0; }
+.message.own .message-actions { justify-content: flex-end; }
+.message-edit { width: min(520px, 60vw); display: grid; gap: 8px; }
+.message-edit textarea { resize: vertical; min-height: 78px; max-height: 240px; font-size: 13px; line-height: 1.45; }
+.message-edit-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.message-edit-actions > span { margin-right: auto; color: var(--muted); font-size: 10px; }
 .center-state, .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 11px; text-align: center; color: var(--muted); min-height: 210px; font-size: 13px; }
 .center-state { flex-direction: row; min-height: 130px; }
 .empty-state strong { color: #43544e; font-size: 15px; }
@@ -195,6 +206,7 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .modal-header { display: flex; align-items: center; justify-content: space-between; padding: 20px 23px; border-bottom: 1px solid var(--line); }
 .modal-header h2 { font-family: Georgia, serif; font-size: 23px; font-weight: 400; margin: 0; }
 .modal-body { padding: 22px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 9px; }
 .form-stack { display: grid; gap: 17px; }
 .search-form { display: grid; grid-template-columns: 1fr auto; gap: 10px; }
 .field-hint { color: var(--muted); font-size: 11px; line-height: 1.5; margin: 9px 0 17px; }
@@ -274,6 +286,8 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
   .messages { padding: 17px 13px; }
   .message { max-width: 100%; gap: 7px; }
   .message-avatar { width: 25px; height: 25px; }
+  .message-edit { width: 75vw; }
+  .message-edit-actions > span { display: none; }
   .composer-wrap { padding: 10px 12px; }
   .composer-hint { display: none; }
   .contract-card-actions { flex-direction: column; }

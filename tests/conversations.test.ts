@@ -48,3 +48,45 @@ test('serializeMessage возвращает автора и вложение д�
   assert.equal((result.entity as Record<string, unknown>).external_id, '1001');
   assert.equal(messageCursor(result), '2026-12-05T10:00:00.000Z|5b18b566-27c4-4c58-97ca-6c652f16a631');
 });
+
+test('serializeMessage возвращает отметку редактирования', () => {
+  const editedAt = new Date('2026-12-05T10:05:00.000Z');
+  const result = serializeMessage({
+    id: '5b18b566-27c4-4c58-97ca-6c652f16a631',
+    conversation_id: '4c60f206-2e35-4f4a-b0db-c8c7402f0c6f',
+    body: 'Изменённый текст',
+    client_message_id: 'client-edited',
+    created_at: '2026-12-05T10:00:00.000Z',
+    edited_at: editedAt,
+    deleted_at: null,
+    author_id: 'a1d5a7f5-19b0-403d-a0a9-28d98eb109a7',
+    author_name: 'Сотрудник',
+  });
+  assert.equal(result.body, 'Изменённый текст');
+  assert.equal(result.edited_at, editedAt.toISOString());
+  assert.equal(result.deleted_at, null);
+});
+
+test('serializeMessage скрывает содержимое удалённого сообщения и сохраняет техническую запись', () => {
+  const deletedAt = new Date('2026-12-05T10:10:00.000Z');
+  const result = serializeMessage({
+    id: '5b18b566-27c4-4c58-97ca-6c652f16a631',
+    conversation_id: '4c60f206-2e35-4f4a-b0db-c8c7402f0c6f',
+    body: 'Исходный текст',
+    client_message_id: 'client-deleted',
+    created_at: '2026-12-05T10:00:00.000Z',
+    edited_at: null,
+    deleted_at: deletedAt,
+    author_id: 'a1d5a7f5-19b0-403d-a0a9-28d98eb109a7',
+    author_name: 'Сотрудник',
+    source: 'bplus',
+    entity_type: 'contract',
+    external_entity_id: '1001',
+    display_number: 'Д-1',
+    display_title: 'Клиент',
+  });
+  assert.equal(result.id, '5b18b566-27c4-4c58-97ca-6c652f16a631');
+  assert.equal(result.body, '');
+  assert.equal(result.deleted_at, deletedAt.toISOString());
+  assert.equal(result.entity, null);
+});

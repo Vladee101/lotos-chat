@@ -25,7 +25,7 @@ export interface Conversation {
   archived_at: string | null;
   last_activity_at: string;
   unread_count: number;
-  last_message?: { body: string; author_name: string; created_at: string } | null;
+  last_message?: { id: string; body: string; author_name: string; created_at: string; edited_at: string | null; deleted_at: string | null } | null;
   contract?: { external_id: string; number: string; client_name: string } | null;
 }
 
@@ -35,12 +35,19 @@ export interface Message {
   body: string;
   client_message_id: string;
   created_at: string;
+  edited_at: string | null;
+  deleted_at: string | null;
   author: { id: string; display_name: string };
   entity?: {
     external_id: string;
     display_number: string;
     display_title: string;
   } | null;
+}
+
+export interface MessageMutation {
+  message: Message;
+  conversation: Conversation;
 }
 
 export class ApiError extends Error {
