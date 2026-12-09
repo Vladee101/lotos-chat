@@ -121,6 +121,18 @@ export default function ChatPage() {
     setDeleteTarget((value) => value?.id === message.id && message.deleted_at ? null : value);
   }, []);
 
+  const applyMessagesPruned = useCallback((conversation: Conversation, messageIds: string[]) => {
+    const pruned = new Set(messageIds);
+    setMessages((items) => items.filter((item) => !pruned.has(item.id)));
+    setConversations((items) => items.map((item) => item.id === conversation.id ? { ...item, ...conversation } : item));
+    if (currentRef.current?.id === conversation.id) {
+      setCurrent((value) => value ? { ...value, ...conversation } : value);
+    }
+    if (pruned.has(readMessagesRef.current.get(conversation.id) ?? '')) readMessagesRef.current.delete(conversation.id);
+    setEditingId((value) => value && pruned.has(value) ? null : value);
+    setDeleteTarget((value) => value && pruned.has(value.id) ? null : value);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     if (params.conversationId) {
@@ -193,8 +205,9 @@ export default function ChatPage() {
     }
     setCurrent(conversationResult.conversation);
     setConversations((items) => items.map((item) => item.id === id ? { ...item, ...conversationResult.conversation } : item));
-    setMessages((items) => mergeMessages(items, history.messages));
-    if (!hadHistory) {
+    const replaceHistory = conversationResult.conversation.type === 'general';
+    setMessages((items) => replaceHistory ? history.messages : mergeMessages(items, history.messages));
+    if (!hadHistory || replaceHistory) {
       setHasMore(history.has_more);
       setNextBefore(history.next_before);
     }
@@ -226,6 +239,7 @@ export default function ChatPage() {
           if (data.event === 'message.updated' || data.event === 'message.deleted') {
             applyMessageMutation({ message: data.message, conversation: data.conversation });
           }
+          if (data.event === 'messages.pruned') applyMessagesPruned(data.conversation, data.message_ids);
           if (data.event === 'conversation.created') setConversations((items) => items.some((item) => item.id === data.conversation.id) ? items : [data.conversation, ...items]);
           if (data.event === 'conversation.archived') {
             setConversations((items) => items.map((item) => item.id === data.conversation_id ? { ...item, archived_at: data.archived_at } : item));
@@ -251,7 +265,7 @@ export default function ChatPage() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [receiveMessage, applyMessageMutation]);
+  }, [receiveMessage, applyMessageMutation, applyMessagesPruned]);
 
   async function sendMessage(body: string, entity?: { external_id: string }): Promise<void> {
     const normalized = body.trim();

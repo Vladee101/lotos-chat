@@ -108,11 +108,12 @@ docker exec -i lotos-postgres dropdb -U lotoschat lotoschat_restore_check
 cd /opt/lotos-chat && /usr/local/sbin/lotos-chat-backup && git -C app pull --ff-only && docker compose -p lotos-chat --env-file .env -f app/compose.production.yaml build app && docker compose -p lotos-chat --env-file .env -f app/compose.production.yaml run --rm --no-deps app node dist/server/db/migrate.js && docker compose -p lotos-chat --env-file .env -f app/compose.production.yaml up -d --wait --no-deps app
 ```
 
-После обновления проверьте `/health`, вход пользователя, отправку сообщения и открытие существующего чата договора. История и идентификаторы существующих чатов не должны измениться.
+После обновления проверьте `/health`, вход пользователя, отправку сообщения и открытие существующего чата договора. Идентификаторы существующих чатов не должны измениться. В общем чате миграция `004_general_message_retention.sql` дополнительно удалит записи сверх последних 500; история чатов договоров не сокращается.
 
 ## Основные ограничения MVP
 
 - Все активные сотрудники видят все чаты договоров.
 - Сотрудники редактируют и удаляют только собственные сообщения; администратор не изменяет чужие сообщения.
+- Общий чат хранит только последние 500 сообщений, включая мягко удалённые. Более старые записи и их карточки удаляются безвозвратно; лимит не действует на чаты договоров.
 - Архивирование чата необратимо через интерфейс.
 - Резервные копии пока не передаются во внешнее хранилище.

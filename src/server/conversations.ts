@@ -7,6 +7,8 @@ import { broadcastConversation } from './realtime.js';
 import type { AuthUser } from './types.js';
 import { uuid } from './validators.js';
 
+const GENERAL_MESSAGE_LIMIT = 500;
+
 function iso(value: unknown): string {
   return value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString();
 }
@@ -155,7 +157,8 @@ async function saveReadMarker(db: DbClient, userId: string, conversationId: stri
      VALUES ($1, $2, $3)
      ON CONFLICT (user_id, conversation_id) DO UPDATE
      SET last_read_message_id = EXCLUDED.last_read_message_id, updated_at = now()
-     WHERE EXISTS (
+     WHERE conversation_reads.last_read_message_id IS NULL
+        OR EXISTS (
        SELECT 1 FROM messages previous CROSS JOIN messages incoming
        WHERE previous.id = conversation_reads.last_read_message_id
          AND incoming.id = EXCLUDED.last_read_message_id
@@ -268,7 +271,7 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
   }
 
   const contract = input.entity ? await getContract(String(input.entity.externalId ?? '')) : null;
-  const messageId = await withTransaction(async (client: PoolClient) => {
+  const created = await withTransaction(async (client: PoolClient) => {
     const conversationResult = await client.query(
       'SELECT * FROM conversations WHERE id = $1 FOR UPDATE',
       [conversationId],
@@ -301,7 +304,23 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
     }
     await saveReadMarker(client, user.id, conversationId, id);
     await client.query('UPDATE conversations SET last_activity_at = now() WHERE id = $1', [conversationId]);
-    return id;
+    let prunedMessageIds: string[] = [];
+    if (conversation.type === 'general') {
+      const pruned = await client.query<{ id: string }>(
+        `WITH expired AS (
+           SELECT id FROM messages
+           WHERE conversation_id = $1
+           ORDER BY created_at DESC, id DESC
+           OFFSET $2
+           FOR UPDATE
+         )
+         DELETE FROM messages WHERE id IN (SELECT id FROM expired)
+         RETURNING id`,
+        [conversationId, GENERAL_MESSAGE_LIMIT],
+      );
+      prunedMessageIds = pruned.rows.map((row) => row.id);
+    }
+    return { id, prunedMessageIds };
   }).catch(async (error) => {
     if (error instanceof Error && error.message === 'ARCHIVED') throw errors.conflict('Чат переведён в архив. Отправка недоступна');
     if ((error as { code?: string }).code === '23505') {
@@ -309,12 +328,23 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
         'SELECT id FROM messages WHERE author_id = $1 AND client_message_id = $2',
         [user.id, clientMessageId],
       );
-      if (duplicate.rows[0]) return duplicate.rows[0].id;
+      if (duplicate.rows[0]) return { id: duplicate.rows[0].id, prunedMessageIds: [] };
     }
     throw error;
   });
-  const message = await getMessageById(pool, messageId);
+  const message = await getMessageById(pool, created.id);
   await broadcastConversation('message.created', conversationId, { message });
+  if (created.prunedMessageIds.length) {
+    const snapshots = new Map<string, Promise<Record<string, unknown>>>();
+    await broadcastConversation('messages.pruned', conversationId, (userId) => {
+      let snapshot = snapshots.get(userId);
+      if (!snapshot) {
+        snapshot = getConversationSnapshot(userId, conversationId);
+        snapshots.set(userId, snapshot);
+      }
+      return snapshot.then((conversation) => ({ message_ids: created.prunedMessageIds, conversation }));
+    });
+  }
   return message;
 }
 

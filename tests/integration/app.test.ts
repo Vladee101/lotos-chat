@@ -105,9 +105,59 @@ function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean)
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
     await pool.query(migration);
+    if (name === '003_message_editing.sql') {
+      await pool.query(
+        "INSERT INTO users (id, login, display_name, password_hash) VALUES ($1, 'migration-user', 'Проверка миграции', 'unused')",
+        [adminId],
+      );
+      const seeded = await pool.query<{ id: string; body: string }>(
+        `INSERT INTO messages (conversation_id, author_id, body, client_message_id, created_at)
+         SELECT c.id, $1, 'Миграция ' || n, 'migration-overflow-' || n,
+                now() - ((506 - n) * interval '1 millisecond')
+         FROM conversations c, generate_series(1, 505) AS n
+         WHERE c.type = 'general'
+         RETURNING id, body`,
+        [adminId],
+      );
+      const oldest = seeded.rows.find((row) => row.body === 'Миграция 1');
+      assert.ok(oldest);
+      const general = await pool.query<{ id: string }>("SELECT id FROM conversations WHERE type = 'general'");
+      generalId = general.rows[0].id;
+      await pool.query(
+        `INSERT INTO message_entity_links
+           (message_id, source, entity_type, external_entity_id, display_number, display_title)
+         VALUES ($1, 'bplus', 'contract', '1001', 'ЛТ-2026/001', 'Клиент')`,
+        [oldest.id],
+      );
+      await pool.query(
+        'INSERT INTO conversation_reads (user_id, conversation_id, last_read_message_id) VALUES ($1, $2, $3)',
+        [adminId, generalId, oldest.id],
+      );
+    }
+    if (name === '004_general_message_retention.sql') {
+      const retained = await pool.query<{ count: string }>(
+        'SELECT count(*) FROM messages WHERE conversation_id = $1',
+        [generalId],
+      );
+      assert.equal(Number(retained.rows[0].count), 500);
+      const first = await pool.query<{ body: string }>(
+        'SELECT body FROM messages WHERE conversation_id = $1 ORDER BY created_at, id LIMIT 1',
+        [generalId],
+      );
+      assert.equal(first.rows[0].body, 'Миграция 6');
+      const marker = await pool.query<{ last_read_message_id: string | null }>(
+        'SELECT last_read_message_id FROM conversation_reads WHERE user_id = $1 AND conversation_id = $2',
+        [adminId, generalId],
+      );
+      assert.equal(marker.rows[0].last_read_message_id, null);
+      assert.equal((await pool.query("SELECT 1 FROM message_entity_links WHERE display_number = 'ЛТ-2026/001'")).rowCount, 0);
+      await pool.query('DELETE FROM messages WHERE conversation_id = $1', [generalId]);
+      await pool.query('DELETE FROM users WHERE id = $1', [adminId]);
+      generalId = '';
+    }
   }
   const passwordHash = await bcrypt.hash(password, 4);
   await pool.query(
@@ -347,6 +397,97 @@ test('пагинация истории не дублирует и не проп
   assert.equal(beforeCursor, null);
   assert.equal(ids.size, Number(initial.rows[0].count) + 55);
   assert.equal(pages, Math.ceil(ids.size / 20));
+});
+
+test('общий чат хранит последние 500 сообщений, а чат договора сохраняет полную историю', async () => {
+  await pool.query('DELETE FROM messages WHERE conversation_id = $1', [generalId]);
+  const seeded = await pool.query<{ id: string; body: string }>(
+    `INSERT INTO messages (conversation_id, author_id, body, client_message_id, created_at)
+     SELECT $1, $2, 'Сообщение ' || n, 'retention-seed-' || n,
+            now() - ((501 - n) * interval '1 millisecond') FROM generate_series(1, 500) AS n
+     RETURNING id, body`,
+    [generalId, employeeId],
+  );
+  const oldest = seeded.rows.find((row) => row.body === 'Сообщение 1');
+  assert.ok(oldest);
+  await pool.query(
+    `INSERT INTO message_entity_links
+       (message_id, source, entity_type, external_entity_id, display_number, display_title)
+     VALUES ($1, 'bplus', 'contract', '1001', 'ЛТ-2026/001', 'Клиент')`,
+    [oldest.id],
+  );
+  await pool.query(
+    `INSERT INTO conversation_reads (user_id, conversation_id, last_read_message_id)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (user_id, conversation_id) DO UPDATE
+     SET last_read_message_id = EXCLUDED.last_read_message_id`,
+    [adminId, generalId, oldest.id],
+  );
+
+  type PrunedEvent = {
+    event: string;
+    message_ids: string[];
+    conversation: { unread_count: number };
+  };
+  const { cookie } = await fetchLogin('admin');
+  const socket = await openRealtime(cookie);
+  const prunedPromise = waitForRealtime<PrunedEvent>(socket, (payload) => (
+    payload.event === 'messages.pruned' && payload.message_ids?.includes(oldest.id)
+  ));
+  const sent = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Сообщение сверх лимита', client_message_id: 'retention-new-message-1' });
+  assert.equal(sent.status, 201);
+  const pruned = await prunedPromise;
+  assert.deepEqual(pruned.message_ids, [oldest.id]);
+  assert.equal(pruned.conversation.unread_count, 500);
+
+  const remaining = await pool.query<{ count: string }>(
+    'SELECT count(*) FROM messages WHERE conversation_id = $1',
+    [generalId],
+  );
+  assert.equal(Number(remaining.rows[0].count), 500);
+  assert.equal((await pool.query('SELECT 1 FROM messages WHERE id = $1', [oldest.id])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM messages WHERE id = $1', [sent.body.message.id])).rowCount, 1);
+  const firstRetained = await pool.query<{ body: string }>(
+    'SELECT body FROM messages WHERE conversation_id = $1 ORDER BY created_at, id LIMIT 1',
+    [generalId],
+  );
+  assert.equal(firstRetained.rows[0].body, 'Сообщение 2');
+  assert.equal((await pool.query('SELECT 1 FROM message_entity_links WHERE message_id = $1', [oldest.id])).rowCount, 0);
+  const marker = await pool.query<{ last_read_message_id: string | null }>(
+    'SELECT last_read_message_id FROM conversation_reads WHERE user_id = $1 AND conversation_id = $2',
+    [adminId, generalId],
+  );
+  assert.equal(marker.rows[0].last_read_message_id, null);
+  const read = await adminAgent.post(`/api/v1/conversations/${generalId}/read`)
+    .set('X-CSRF-Token', adminCsrf).send({ message_id: sent.body.message.id });
+  assert.equal(read.status, 200);
+  assert.equal(read.body.conversation.unread_count, 0);
+
+  const opened = await employeeAgent.post('/api/v1/integrations/bplus/contracts/1002/chat')
+    .set('X-CSRF-Token', employeeCsrf).send();
+  assert.equal(opened.status, 200);
+  const contractId = opened.body.conversation_id as string;
+  await pool.query(
+    `INSERT INTO messages (conversation_id, author_id, body, client_message_id, created_at)
+     SELECT $1, $2, 'Договор ' || n, 'retention-contract-seed-' || n,
+            now() + (n * interval '1 millisecond') FROM generate_series(1, 501) AS n`,
+    [contractId, employeeId],
+  );
+  const contractMessage = await employeeAgent.post(`/api/v1/conversations/${contractId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'История договора не ограничена', client_message_id: 'retention-contract-new-1' });
+  assert.equal(contractMessage.status, 201);
+  const contractCount = await pool.query<{ count: string }>(
+    'SELECT count(*) FROM messages WHERE conversation_id = $1',
+    [contractId],
+  );
+  assert.equal(Number(contractCount.rows[0].count), 502);
+  await new Promise<void>((resolve) => {
+    socket.once('close', () => resolve());
+    socket.close();
+  });
 });
 
 test('поиск B+, внешняя ссылка и карточка договора', async () => {
