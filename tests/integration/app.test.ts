@@ -25,6 +25,7 @@ process.env.BPLUS_OPEN_URL_TEMPLATE = 'https://lotos.b-plus.pro/view_line2.php?t
 const { createApp } = await import('../../src/server/app.js');
 const { pool } = await import('../../src/server/db/index.js');
 const { closeRealtime, handleUpgrade } = await import('../../src/server/realtime.js');
+const { createSession } = await import('../../src/server/auth.js');
 
 const adminId = 'a1d5a7f5-19b0-403d-a0a9-28d98eb109a7';
 const employeeId = '4c60f206-2e35-4f4a-b0db-c8c7402f0c6f';
@@ -105,7 +106,7 @@ function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean)
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
     await pool.query(migration);
     if (name === '003_message_editing.sql') {
@@ -539,6 +540,74 @@ test('архивирование сохраняет историю и запре
   const rejectedDelete = await employeeAgent.delete(`/api/v1/conversations/${id}/messages/${sent.body.message.id}`)
     .set('X-CSRF-Token', employeeCsrf);
   assert.equal(rejectedDelete.status, 409);
+});
+
+test('администратор безвозвратно удаляет чат договора, но не общий чат', async () => {
+  const existing = await pool.query<{ conversation_id: string }>(
+    "SELECT conversation_id FROM contract_chats WHERE external_contract_id = '1003'",
+  );
+  const id = existing.rows[0].conversation_id;
+  const message = await pool.query<{ id: string }>(
+    "SELECT id FROM messages WHERE conversation_id = $1 AND client_message_id = 'before-archive-1'",
+    [id],
+  );
+  await pool.query(
+    `INSERT INTO message_entity_links
+       (message_id, source, entity_type, external_entity_id, display_number, display_title)
+     VALUES ($1, 'bplus', 'contract', '1003', 'ЛТ-2026/003', 'Клиент')`,
+    [message.rows[0].id],
+  );
+  await pool.query(
+    'INSERT INTO conversation_participants (conversation_id, user_id) VALUES ($1, $2)',
+    [id, employeeId],
+  );
+
+  const forbidden = await employeeAgent.delete(`/api/v1/admin/conversations/${id}`)
+    .set('X-CSRF-Token', employeeCsrf);
+  assert.equal(forbidden.status, 403);
+  const withoutCsrf = await adminAgent.delete(`/api/v1/admin/conversations/${id}`);
+  assert.equal(withoutCsrf.status, 403);
+  const generalDelete = await adminAgent.delete(`/api/v1/admin/conversations/${generalId}`)
+    .set('X-CSRF-Token', adminCsrf);
+  assert.equal(generalDelete.status, 404);
+
+  const { token } = await createSession(employeeId);
+  const socket = await openRealtime(`lotos_session=${encodeURIComponent(token)}`);
+  type DeletedEvent = { event: string; conversation_id: string };
+  const deletedPromise = waitForRealtime<DeletedEvent>(socket, (payload) => (
+    payload.event === 'conversation.deleted' && payload.conversation_id === id
+  ));
+  const removed = await adminAgent.delete(`/api/v1/admin/conversations/${id}`)
+    .set('X-CSRF-Token', adminCsrf);
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.conversation_id, id);
+  const deletedEvent = await deletedPromise;
+  assert.equal(deletedEvent.conversation_id, id);
+
+  assert.equal((await pool.query('SELECT 1 FROM conversations WHERE id = $1', [id])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM messages WHERE conversation_id = $1', [id])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM message_entity_links WHERE message_id = $1', [message.rows[0].id])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM contract_chats WHERE conversation_id = $1', [id])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM conversation_reads WHERE conversation_id = $1', [id])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM conversation_participants WHERE conversation_id = $1', [id])).rowCount, 0);
+  assert.equal((await employeeAgent.get(`/api/v1/conversations/${id}`)).status, 404);
+  const auditEntry = await pool.query(
+    "SELECT 1 FROM admin_audit_log WHERE action = 'admin.conversation_deleted' AND target_id = $1",
+    [id],
+  );
+  assert.equal(auditEntry.rowCount, 1);
+  await new Promise<void>((resolve) => {
+    socket.once('close', () => resolve());
+    socket.close();
+  });
+
+  const reopened = await employeeAgent.post('/api/v1/integrations/bplus/contracts/1003/chat')
+    .set('X-CSRF-Token', employeeCsrf).send();
+  assert.equal(reopened.status, 200);
+  assert.notEqual(reopened.body.conversation_id, id);
+  const history = await employeeAgent.get(`/api/v1/conversations/${reopened.body.conversation_id}/messages`);
+  assert.equal(history.status, 200);
+  assert.deepEqual(history.body.messages, []);
 });
 
 test('администрирование, защита последнего администратора и блокировка сессий', async () => {

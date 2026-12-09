@@ -4,7 +4,7 @@ import { audit } from '../audit.js';
 import { requireAdmin, requireAuth, requireCsrf } from '../auth.js';
 import { config } from '../config.js';
 import { listConversations } from '../conversations.js';
-import { pool } from '../db/index.js';
+import { pool, withTransaction } from '../db/index.js';
 import { errors } from '../errors.js';
 import { asyncRoute } from '../http.js';
 import { broadcastConversation, broadcastUser } from '../realtime.js';
@@ -116,6 +116,41 @@ adminRouter.patch('/conversations/:id', asyncRoute(async (req, res) => {
   await audit(req, 'admin.conversation_archived', 'conversation', id);
   await broadcastConversation('conversation.archived', id, { archived_at: result.rows[0].archived_at });
   res.json({ conversation_id: id, archived_at: result.rows[0].archived_at });
+}));
+
+adminRouter.delete('/conversations/:id', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'conversation_id');
+  const deleted = await withTransaction(async (client) => {
+    const conversationResult = await client.query(
+      `SELECT c.id, c.type, c.access_type, c.title, cc.external_contract_id
+       FROM conversations c
+       LEFT JOIN contract_chats cc ON cc.conversation_id = c.id
+       WHERE c.id = $1 FOR UPDATE OF c`,
+      [id],
+    );
+    const conversation = conversationResult.rows[0];
+    if (!conversation || conversation.type !== 'contract') {
+      throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат договора не найден');
+    }
+    const recipients = await client.query<{ id: string }>(
+      `SELECT u.id FROM users u
+       WHERE u.is_active = true AND (
+         u.role = 'admin' OR $2 = 'all_employees' OR EXISTS (
+           SELECT 1 FROM conversation_participants cp
+           WHERE cp.conversation_id = $1 AND cp.user_id = u.id
+         )
+       )`,
+      [id, conversation.access_type],
+    );
+    await client.query('DELETE FROM conversations WHERE id = $1', [id]);
+    return { conversation, recipientIds: recipients.rows.map((row) => row.id) };
+  });
+  await audit(req, 'admin.conversation_deleted', 'conversation', id, {
+    title: deleted.conversation.title,
+    external_contract_id: deleted.conversation.external_contract_id,
+  });
+  for (const userId of deleted.recipientIds) broadcastUser('conversation.deleted', userId, { conversation_id: id });
+  res.json({ conversation_id: id });
 }));
 
 adminRouter.get('/audit-log', asyncRoute(async (_req, res) => {

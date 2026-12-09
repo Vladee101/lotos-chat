@@ -241,6 +241,15 @@ export default function ChatPage() {
           }
           if (data.event === 'messages.pruned') applyMessagesPruned(data.conversation, data.message_ids);
           if (data.event === 'conversation.created') setConversations((items) => items.some((item) => item.id === data.conversation.id) ? items : [data.conversation, ...items]);
+          if (data.event === 'conversation.deleted') {
+            setConversations((items) => items.filter((item) => item.id !== data.conversation_id));
+            readMessagesRef.current.delete(data.conversation_id);
+            if (selectedRef.current === data.conversation_id) {
+              setEditingId(null);
+              setDeleteTarget(null);
+              navigate('/', { replace: true });
+            }
+          }
           if (data.event === 'conversation.archived') {
             setConversations((items) => items.map((item) => item.id === data.conversation_id ? { ...item, archived_at: data.archived_at } : item));
             if (currentRef.current?.id === data.conversation_id) {
@@ -265,7 +274,7 @@ export default function ChatPage() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [receiveMessage, applyMessageMutation, applyMessagesPruned]);
+  }, [receiveMessage, applyMessageMutation, applyMessagesPruned, navigate]);
 
   async function sendMessage(body: string, entity?: { external_id: string }): Promise<void> {
     const normalized = body.trim();
