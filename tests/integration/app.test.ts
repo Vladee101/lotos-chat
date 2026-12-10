@@ -811,6 +811,46 @@ test('WebSocket доставляет закрытый чат участника�
   await new Promise<void>((resolve) => { outsiderSocket.once('close', () => resolve()); outsiderSocket.close(); });
 });
 
+test('администратор удаляет закрытый чат, участники получают уведомление', async () => {
+  const created = await employeeAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', employeeCsrf).send({ participant_id: passwordUserId });
+  assert.equal(created.status, 201);
+  const closedId = created.body.conversation.id as string;
+  const sent = await employeeAgent.post(`/api/v1/conversations/${closedId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'Сообщение в удаляемом чате', client_message_id: 'closed-delete-1' });
+  assert.equal(sent.status, 201);
+
+  const employeeSession = await createSession(employeeId);
+  const socket = await openRealtime(`lotos_session=${encodeURIComponent(employeeSession.token)}`);
+  type DeletedEvent = { event: string; conversation_id: string };
+  const deletedPromise = waitForRealtime<DeletedEvent>(socket, (payload) => (
+    payload.event === 'conversation.deleted' && payload.conversation_id === closedId
+  ));
+
+  const removed = await adminAgent.delete(`/api/v1/admin/conversations/${closedId}`)
+    .set('X-CSRF-Token', adminCsrf);
+  assert.equal(removed.status, 200);
+  const deletedEvent = await deletedPromise;
+  assert.equal(deletedEvent.conversation_id, closedId);
+
+  assert.equal((await pool.query('SELECT 1 FROM conversations WHERE id = $1', [closedId])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM messages WHERE conversation_id = $1', [closedId])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM conversation_participants WHERE conversation_id = $1', [closedId])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM conversation_reads WHERE conversation_id = $1', [closedId])).rowCount, 0);
+  assert.equal((await employeeAgent.get(`/api/v1/conversations/${closedId}`)).status, 404);
+  const employeeList = await employeeAgent.get('/api/v1/conversations');
+  assert.equal(employeeList.body.conversations.some((item: { id: string }) => item.id === closedId), false);
+
+  const auditEntry = await pool.query(
+    "SELECT metadata FROM admin_audit_log WHERE action = 'admin.conversation_deleted' AND target_id = $1",
+    [closedId],
+  );
+  assert.equal(auditEntry.rowCount, 1);
+  assert.equal((auditEntry.rows[0].metadata as { type?: string }).type, 'closed');
+
+  await new Promise<void>((resolve) => { socket.once('close', () => resolve()); socket.close(); });
+});
+
 test('администратор удаляет сотрудника: обезличивание, сессии, каталог и журнал', async () => {
   const created = await adminAgent.post('/api/v1/admin/users')
     .set('X-CSRF-Token', adminCsrf)

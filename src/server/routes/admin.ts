@@ -162,8 +162,8 @@ adminRouter.delete('/conversations/:id', asyncRoute(async (req, res) => {
       [id],
     );
     const conversation = conversationResult.rows[0];
-    if (!conversation || conversation.type !== 'contract') {
-      throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат договора не найден');
+    if (!conversation || conversation.type === 'general') {
+      throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
     }
     const recipients = await client.query<{ id: string }>(
       `SELECT u.id FROM users u
@@ -180,6 +180,7 @@ adminRouter.delete('/conversations/:id', asyncRoute(async (req, res) => {
   });
   await audit(req, 'admin.conversation_deleted', 'conversation', id, {
     title: deleted.conversation.title,
+    type: deleted.conversation.type,
     external_contract_id: deleted.conversation.external_contract_id,
   });
   for (const userId of deleted.recipientIds) broadcastUser('conversation.deleted', userId, { conversation_id: id });
