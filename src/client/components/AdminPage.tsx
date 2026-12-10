@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useAuth } from '../auth';
 import { api, formatDateTime, type Conversation, type User } from '../api';
 import Modal from './Modal';
 import Shell from './Shell';
@@ -15,12 +16,14 @@ interface AuditEntry {
 const auditNames: Record<string, string> = {
   'admin.user_created': 'Создание пользователя',
   'admin.user_updated': 'Изменение пользователя',
+  'admin.user_deleted': 'Удаление сотрудника',
   'admin.conversation_archived': 'Архивирование чата',
   'admin.conversation_deleted': 'Удаление чата',
   'user.password_changed': 'Смена пароля',
 };
 
 export default function AdminPage() {
+  const { user: currentUser } = useAuth();
   const [tab, setTab] = useState<'users' | 'chats' | 'audit'>('users');
   const [users, setUsers] = useState<User[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -85,6 +88,18 @@ export default function AdminPage() {
     await updateUser(user, { password });
   }
 
+  async function removeUser(target: User) {
+    const confirmed = window.confirm(
+      `Удалить сотрудника ${target.display_name}? Учётная запись будет удалена и обезличена: имя заменится на «Удалённый сотрудник», вход под его данными станет невозможен. Его сообщения и записи журнала сохранятся. Действие необратимо; чтобы временно отключить доступ, используйте блокировку.`,
+    );
+    if (!confirmed) return;
+    setError('');
+    try {
+      await api(`/admin/users/${target.id}`, { method: 'DELETE' });
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось удалить сотрудника'); }
+  }
+
   async function archive(conversation: Conversation) {
     if (!window.confirm(`Архивировать «${conversation.title}»? История сохранится, отправка сообщений станет недоступна.`)) return;
     setError('');
@@ -111,7 +126,7 @@ export default function AdminPage() {
     {error && <div className="alert alert-error">{error}<button className="text-button" onClick={load}>Повторить</button></div>}
     <section className="admin-card">
       {loading ? <div className="center-state"><span className="loader" />Загружаем данные…</div> : <>
-        {tab === 'users' && <div className="table-wrap"><table className="data-table"><thead><tr><th>Сотрудник</th><th>Логин</th><th>Роль</th><th>Состояние</th><th>Последний вход</th><th>Действия</th></tr></thead><tbody>{users.map((user) => <tr key={user.id}><td><div className="user-cell"><span className="avatar">{user.display_name.slice(0, 1).toUpperCase()}</span><strong>{user.display_name}</strong></div></td><td>{user.login}</td><td><select aria-label={`Роль ${user.display_name}`} value={user.role} onChange={(e) => updateUser(user, { role: e.target.value })}><option value="employee">Сотрудник</option><option value="admin">Администратор</option></select></td><td><span className={`status-badge ${user.is_active ? 'active' : 'blocked'}`}>{user.is_active ? 'Активен' : 'Заблокирован'}</span></td><td>{formatDateTime(user.last_login_at)}</td><td><div className="table-actions"><button className="text-button" onClick={() => resetPassword(user)}>Сбросить пароль</button><button className={`text-button ${user.is_active ? 'danger' : ''}`} onClick={() => toggleUser(user)}>{user.is_active ? 'Заблокировать' : 'Восстановить'}</button></div></td></tr>)}</tbody></table></div>}
+        {tab === 'users' && <div className="table-wrap"><table className="data-table"><thead><tr><th>Сотрудник</th><th>Логин</th><th>Роль</th><th>Состояние</th><th>Последний вход</th><th>Действия</th></tr></thead><tbody>{users.map((user) => <tr key={user.id}><td><div className="user-cell"><span className="avatar">{user.display_name.slice(0, 1).toUpperCase()}</span><strong>{user.display_name}</strong></div></td><td>{user.login}</td><td><select aria-label={`Роль ${user.display_name}`} value={user.role} onChange={(e) => updateUser(user, { role: e.target.value })}><option value="employee">Сотрудник</option><option value="admin">Администратор</option></select></td><td><span className={`status-badge ${user.is_active ? 'active' : 'blocked'}`}>{user.is_active ? 'Активен' : 'Заблокирован'}</span></td><td>{formatDateTime(user.last_login_at)}</td><td><div className="table-actions"><button className="text-button" onClick={() => resetPassword(user)}>Сбросить пароль</button><button className={`text-button ${user.is_active ? 'danger' : ''}`} onClick={() => toggleUser(user)}>{user.is_active ? 'Заблокировать' : 'Восстановить'}</button>{user.id !== currentUser?.id && <button className="text-button danger" onClick={() => removeUser(user)}>Удалить</button>}</div></td></tr>)}</tbody></table></div>}
         {tab === 'chats' && (conversations.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Договор</th><th>Клиент</th><th>Последняя активность</th><th>Состояние</th><th /></tr></thead><tbody>{conversations.map((conversation) => <tr key={conversation.id}><td><strong>{conversation.contract?.number || conversation.title}</strong><small className="table-subline">ID {conversation.contract?.external_id}</small></td><td>{conversation.contract?.client_name}</td><td>{formatDateTime(conversation.last_activity_at)}</td><td><span className={`status-badge ${conversation.archived_at ? 'blocked' : 'active'}`}>{conversation.archived_at ? 'Архив' : 'Активен'}</span></td><td><div className="table-actions">{!conversation.archived_at && <button className="button button-secondary button-small" disabled={deletingId === conversation.id} onClick={() => archive(conversation)}>Архивировать</button>}<button className="button button-danger button-small" disabled={deletingId === conversation.id} onClick={() => remove(conversation)}>{deletingId === conversation.id ? 'Удаляем…' : 'Удалить'}</button></div></td></tr>)}</tbody></table></div> : <div className="empty-state compact"><strong>Чаты договоров появятся здесь</strong><p>Они создаются автоматически при первом обращении к договору.</p></div>)}
         {tab === 'audit' && <div className="audit-list">{entries.length === 0 && <div className="empty-state compact"><strong>Записей пока нет</strong></div>}{entries.map((entry) => <div className="audit-entry" key={entry.id}><div><strong>{auditNames[entry.action] ?? entry.action}</strong><span>{entry.actor_name ?? 'Система'} · {entry.target_type} {entry.target_id ?? ''}</span></div><time>{formatDateTime(entry.created_at)}</time></div>)}</div>}
       </>}

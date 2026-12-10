@@ -109,7 +109,7 @@ function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean)
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
     await pool.query(migration);
     if (name === '003_message_editing.sql') {
@@ -809,6 +809,84 @@ test('WebSocket доставляет закрытый чат участника�
   await new Promise<void>((resolve) => { adminSocket.once('close', () => resolve()); adminSocket.close(); });
   await new Promise<void>((resolve) => { colleagueSocket.once('close', () => resolve()); colleagueSocket.close(); });
   await new Promise<void>((resolve) => { outsiderSocket.once('close', () => resolve()); outsiderSocket.close(); });
+});
+
+test('администратор удаляет сотрудника: обезличивание, сессии, каталог и журнал', async () => {
+  const created = await adminAgent.post('/api/v1/admin/users')
+    .set('X-CSRF-Token', adminCsrf)
+    .send({ login: 'deletable', display_name: 'Удаляемый сотрудник', password, role: 'employee' });
+  assert.equal(created.status, 201);
+  const deletableId = created.body.user.id as string;
+  await createSession(deletableId); // активная сессия должна исчезнуть при удалении
+
+  const forbidden = await employeeAgent.delete(`/api/v1/admin/users/${deletableId}`)
+    .set('X-CSRF-Token', employeeCsrf);
+  assert.equal(forbidden.status, 403);
+  const withoutCsrf = await adminAgent.delete(`/api/v1/admin/users/${deletableId}`);
+  assert.equal(withoutCsrf.status, 403);
+  const self = await adminAgent.delete(`/api/v1/admin/users/${adminId}`)
+    .set('X-CSRF-Token', adminCsrf);
+  assert.equal(self.status, 409);
+
+  const removed = await adminAgent.delete(`/api/v1/admin/users/${deletableId}`)
+    .set('X-CSRF-Token', adminCsrf);
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.user.display_name, 'Удалённый сотрудник');
+  assert.equal(removed.body.user.is_active, false);
+
+  const row = await pool.query<{ login: string; display_name: string; is_active: boolean; deleted_at: Date | null; last_login_at: Date | null }>(
+    'SELECT login, display_name, is_active, deleted_at, last_login_at FROM users WHERE id = $1',
+    [deletableId],
+  );
+  assert.match(row.rows[0].login, /^deleted-/);
+  assert.equal(row.rows[0].display_name, 'Удалённый сотрудник');
+  assert.equal(row.rows[0].is_active, false);
+  assert.ok(row.rows[0].deleted_at);
+  assert.equal(row.rows[0].last_login_at, null);
+  const sessions = await pool.query<{ count: string }>('SELECT count(*) FROM sessions WHERE user_id = $1', [deletableId]);
+  assert.equal(Number(sessions.rows[0].count), 0);
+
+  const list = await adminAgent.get('/api/v1/admin/users');
+  assert.equal(list.body.users.some((item: { id: string }) => item.id === deletableId), false);
+  const patched = await adminAgent.patch(`/api/v1/admin/users/${deletableId}`)
+    .set('X-CSRF-Token', adminCsrf).send({ display_name: 'Восстановление' });
+  assert.equal(patched.status, 404);
+  const repeated = await adminAgent.delete(`/api/v1/admin/users/${deletableId}`)
+    .set('X-CSRF-Token', adminCsrf);
+  assert.equal(repeated.status, 404);
+  const catalog = await employeeAgent.get('/api/v1/users');
+  assert.equal(catalog.body.users.some((item: { id: string }) => item.id === deletableId), false);
+
+  // Удаление сотрудника с историей: сообщения и участие в закрытом чате сохраняются обезличенно.
+  const colleagueChats = await pool.query<{ conversation_id: string }>(
+    `SELECT cp.conversation_id FROM conversation_participants cp
+     JOIN conversations c ON c.id = cp.conversation_id
+     WHERE cp.user_id = $1 AND c.type = 'closed'
+     ORDER BY cp.conversation_id LIMIT 1`,
+    [colleagueId],
+  );
+  const chatId = colleagueChats.rows[0].conversation_id;
+  const authored = await colleagueAgent.post(`/api/v1/conversations/${chatId}/messages`)
+    .set('X-CSRF-Token', colleagueCsrf).send({ body: 'Сообщение перед удалением', client_message_id: 'deletion-message-1' });
+  assert.equal(authored.status, 201);
+  const messageId = authored.body.message.id as string;
+
+  const colleagueRemoved = await adminAgent.delete(`/api/v1/admin/users/${colleagueId}`)
+    .set('X-CSRF-Token', adminCsrf);
+  assert.equal(colleagueRemoved.status, 200);
+  assert.equal((await colleagueAgent.get('/api/v1/auth/me')).status, 401);
+
+  const history = await employeeAgent.get(`/api/v1/conversations/${chatId}/messages`);
+  assert.equal(history.status, 200);
+  const preserved = history.body.messages.find((item: { id: string }) => item.id === messageId);
+  assert.ok(preserved);
+  assert.equal(preserved.body, 'Сообщение перед удалением');
+  assert.equal(preserved.author.display_name, 'Удалённый сотрудник');
+  const participants = await employeeAgent.get(`/api/v1/conversations/${chatId}/participants`);
+  assert.ok(participants.body.participants.some((item: { display_name: string }) => item.display_name === 'Удалённый сотрудник'));
+
+  const auditLog = await adminAgent.get('/api/v1/admin/audit-log');
+  assert.ok(auditLog.body.entries.some((entry: { action: string }) => entry.action === 'admin.user_deleted'));
 });
 
 test('команда create-admin сохраняет имя и хеш пароля в правильных полях', async () => {

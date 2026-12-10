@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { audit } from '../audit.js';
 import { requireAdmin, requireAuth, requireCsrf } from '../auth.js';
@@ -30,7 +31,7 @@ function userJson(row: Record<string, unknown>): Record<string, unknown> {
 }
 
 adminRouter.get('/users', asyncRoute(async (_req, res) => {
-  const result = await pool.query('SELECT * FROM users ORDER BY is_active DESC, display_name, id');
+  const result = await pool.query('SELECT * FROM users WHERE deleted_at IS NULL ORDER BY is_active DESC, display_name, id');
   res.json({ users: result.rows.map(userJson) });
 }));
 
@@ -58,7 +59,7 @@ adminRouter.post('/users', asyncRoute(async (req, res) => {
 
 adminRouter.patch('/users/:id', asyncRoute(async (req, res) => {
   const id = uuid(req.params.id, 'user_id');
-  const targetResult = await pool.query('SELECT * FROM users WHERE id = $1', [id]);
+  const targetResult = await pool.query('SELECT * FROM users WHERE id = $1 AND deleted_at IS NULL', [id]);
   const target = targetResult.rows[0];
   if (!target) throw errors.notFound('USER_NOT_FOUND', 'Пользователь не найден');
   const role = req.body?.role ?? target.role;
@@ -97,6 +98,38 @@ adminRouter.patch('/users/:id', asyncRoute(async (req, res) => {
     await pool.query('DELETE FROM sessions WHERE user_id = $1', [id]);
     broadcastUser('user.deactivated', id);
   }
+  res.json({ user: userJson(result.rows[0]) });
+}));
+
+// Удаление сотрудника — необратимое обезличивание учётной записи. Физическое удаление строки
+// невозможно: messages.author_id, admin_audit_log.actor_id и conversations.created_by связаны
+// RESTRICT-внешними ключами, а история сообщений и журнал действий должны сохраняться.
+adminRouter.delete('/users/:id', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'user_id');
+  if (id === req.user!.id) throw errors.conflict('Нельзя удалить собственную учётную запись');
+  const targetResult = await pool.query('SELECT * FROM users WHERE id = $1 AND deleted_at IS NULL', [id]);
+  const target = targetResult.rows[0];
+  if (!target) throw errors.notFound('USER_NOT_FOUND', 'Пользователь не найден');
+  const passwordHash = await bcrypt.hash(randomBytes(24).toString('base64url'), config.bcryptRounds);
+  const result = await pool.query(
+    `UPDATE users
+     SET login = 'deleted-' || $2::text,
+         display_name = 'Удалённый сотрудник',
+         password_hash = $3,
+         is_active = false,
+         last_login_at = NULL,
+         deleted_at = now()
+     WHERE id = $1 AND deleted_at IS NULL
+     RETURNING *`,
+    [id, id, passwordHash],
+  );
+  await pool.query('DELETE FROM sessions WHERE user_id = $1', [id]);
+  await audit(req, 'admin.user_deleted', 'user', id, {
+    login: target.login,
+    display_name: target.display_name,
+    role: target.role,
+  });
+  broadcastUser('user.deactivated', id);
   res.json({ user: userJson(result.rows[0]) });
 }));
 
