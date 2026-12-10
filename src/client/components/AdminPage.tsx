@@ -32,6 +32,7 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [createError, setCreateError] = useState('');
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [form, setForm] = useState({ login: '', display_name: '', password: '', role: 'employee' });
@@ -59,14 +60,20 @@ export default function AdminPage() {
 
   async function createUser(event: FormEvent) {
     event.preventDefault();
+    // Предупреждение о формате логина показывается внутри окна, без обращения к серверу.
+    if (!/^[a-zA-Z0-9._-]{3,100}$/.test(form.login.trim())) {
+      setCreateError('Логин должен содержать от 3 до 100 символов: латинские буквы, цифры, точки, дефисы и подчёркивания');
+      return;
+    }
     setSaving(true);
     setError('');
+    setCreateError('');
     try {
       await api('/admin/users', { method: 'POST', body: JSON.stringify(form) });
       setCreateOpen(false);
       setForm({ login: '', display_name: '', password: '', role: 'employee' });
       await load();
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось создать пользователя'); }
+    } catch (reason) { setCreateError(reason instanceof Error ? reason.message : 'Не удалось создать пользователя'); }
     finally { setSaving(false); }
   }
 
@@ -126,7 +133,7 @@ export default function AdminPage() {
   }
 
   return <Shell><main className="admin-page">
-    <div className="admin-heading"><div><span className="eyebrow">УПРАВЛЕНИЕ СИСТЕМОЙ</span><h1>Администрирование</h1><p>Пользователи, чаты и журнал действий.</p></div>{tab === 'users' && <button className="button button-primary" onClick={() => setCreateOpen(true)}>+ Создать пользователя</button>}</div>
+    <div className="admin-heading"><div><span className="eyebrow">УПРАВЛЕНИЕ СИСТЕМОЙ</span><h1>Администрирование</h1><p>Пользователи, чаты и журнал действий.</p></div>{tab === 'users' && <button className="button button-primary" onClick={() => { setCreateError(''); setCreateOpen(true); }}>+ Создать пользователя</button>}</div>
     <div className="admin-tabs"><button className={tab === 'users' ? 'active' : ''} onClick={() => setTab('users')}>Пользователи</button><button className={tab === 'chats' ? 'active' : ''} onClick={() => setTab('chats')}>Чаты договоров</button><button className={tab === 'closed' ? 'active' : ''} onClick={() => setTab('closed')}>Закрытые чаты</button><button className={tab === 'audit' ? 'active' : ''} onClick={() => setTab('audit')}>Журнал действий</button></div>
     {error && <div className="alert alert-error">{error}<button className="text-button" onClick={load}>Повторить</button></div>}
     <section className="admin-card">
@@ -137,6 +144,6 @@ export default function AdminPage() {
         {tab === 'audit' && <div className="audit-list">{entries.length === 0 && <div className="empty-state compact"><strong>Записей пока нет</strong></div>}{entries.map((entry) => <div className="audit-entry" key={entry.id}><div><strong>{auditNames[entry.action] ?? entry.action}</strong><span>{entry.actor_name ?? 'Система'} · {entry.target_type} {entry.target_id ?? ''}</span></div><time>{formatDateTime(entry.created_at)}</time></div>)}</div>}
       </>}
     </section>
-    {createOpen && <Modal title="Новый пользователь" onClose={() => setCreateOpen(false)}><form className="modal-body form-stack" onSubmit={createUser}><label>Имя сотрудника<input autoFocus value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} required maxLength={150} /></label><label>Логин<input autoComplete="off" value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} required maxLength={100} /><small>От 3 символов: латинские буквы, цифры, точка, дефис, подчёркивание.</small></label><label>Временный пароль<input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required minLength={12} /><small>Не менее 12 символов. Передайте пароль сотруднику по защищённому каналу.</small></label><label>Роль<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="employee">Сотрудник</option><option value="admin">Администратор</option></select></label><button className="button button-primary button-full" disabled={saving}>{saving ? 'Создаём…' : 'Создать пользователя'}</button></form></Modal>}
+    {createOpen && <Modal title="Новый пользователь" onClose={() => { setCreateError(''); setCreateOpen(false); }}><form className="modal-body form-stack" onSubmit={createUser}>{createError && <div className="alert alert-error" role="alert">{createError}<button className="text-button" onClick={() => setCreateError('')}>×</button></div>}<label>Имя сотрудника<input autoFocus value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} required maxLength={150} /></label><label>Логин<input autoComplete="off" value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} required maxLength={100} /><small>От 3 символов: латинские буквы, цифры, точка, дефис, подчёркивание.</small></label><label>Временный пароль<input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required minLength={12} /><small>Не менее 12 символов. Передайте пароль сотруднику по защищённому каналу.</small></label><label>Роль<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="employee">Сотрудник</option><option value="admin">Администратор</option></select></label><button className="button button-primary button-full" disabled={saving}>{saving ? 'Создаём…' : 'Создать пользователя'}</button></form></Modal>}
   </main></Shell>;
 }
