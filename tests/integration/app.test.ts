@@ -31,12 +31,15 @@ const adminId = 'a1d5a7f5-19b0-403d-a0a9-28d98eb109a7';
 const employeeId = '4c60f206-2e35-4f4a-b0db-c8c7402f0c6f';
 const blockedUserId = '5b18b566-27c4-4c58-97ca-6c652f16a631';
 const passwordUserId = '3a56cd0e-b168-4a43-a697-fb093cd04b6a';
+const colleagueId = '7b2e5f11-3c24-4a5d-9e8f-1a2b3c4d5e6f';
 const password = 'IntegrationPass!2026';
 let server: Server;
 let adminAgent: ReturnType<typeof request.agent>;
 let employeeAgent: ReturnType<typeof request.agent>;
+let colleagueAgent: ReturnType<typeof request.agent>;
 let adminCsrf = '';
 let employeeCsrf = '';
+let colleagueCsrf = '';
 let generalId = '';
 
 async function login(agent: ReturnType<typeof request.agent>, loginValue: string) {
@@ -106,7 +109,7 @@ function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean)
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
     await pool.query(migration);
     if (name === '003_message_editing.sql') {
@@ -166,8 +169,9 @@ before(async () => {
      VALUES ($1, 'admin', 'Администратор', $4, 'admin'),
             ($2, 'employee', 'Сотрудник', $4, 'employee'),
             ($3, 'blocked', 'Блокируемый сотрудник', $4, 'employee'),
-            ($5, 'password-user', 'Смена пароля', $4, 'employee')`,
-    [adminId, employeeId, blockedUserId, passwordHash, passwordUserId],
+            ($5, 'password-user', 'Смена пароля', $4, 'employee'),
+            ($6, 'colleague', 'Коллега', $4, 'employee')`,
+    [adminId, employeeId, blockedUserId, passwordHash, passwordUserId, colleagueId],
   );
 
   server = http.createServer(createApp());
@@ -177,6 +181,11 @@ before(async () => {
   employeeAgent = request.agent(server);
   adminCsrf = await login(adminAgent, 'admin');
   employeeCsrf = await login(employeeAgent, 'employee');
+  // Сессия коллеги создаётся напрямую, чтобы не расходовать лимит попыток входа.
+  const colleagueSession = await createSession(colleagueId);
+  colleagueAgent = request.agent(server);
+  colleagueAgent.set('Cookie', `lotos_session=${colleagueSession.token}`);
+  colleagueCsrf = colleagueSession.session.csrfToken;
   const general = await employeeAgent.get('/api/v1/conversations/general');
   assert.equal(general.status, 200);
   generalId = general.body.conversation.id;
@@ -627,6 +636,175 @@ test('администрирование, защита последнего ад
   const audit = await adminAgent.get('/api/v1/admin/audit-log');
   assert.equal(audit.status, 200);
   assert.ok(audit.body.entries.some((entry: { action: string }) => entry.action === 'admin.user_updated'));
+});
+
+test('каталог сотрудников содержит только активных и доступен каждому сотруднику', async () => {
+  const catalog = await employeeAgent.get('/api/v1/users');
+  assert.equal(catalog.status, 200);
+  const ids = catalog.body.users.map((item: { id: string }) => item.id);
+  assert.ok(ids.includes(adminId));
+  assert.ok(ids.includes(colleagueId));
+  assert.ok(!ids.includes(blockedUserId));
+  const search = await employeeAgent.get('/api/v1/users').query({ q: 'Коллега' });
+  assert.deepEqual(search.body.users.map((item: { id: string }) => item.id), [colleagueId]);
+  const foreign = await employeeAgent.get('/api/v1/admin/users');
+  assert.equal(foreign.status, 403);
+});
+
+test('закрытый чат: создание по приглашению, видимость участникам и админам, read-only для неприглашённого админа', async () => {
+  const withoutCsrf = await employeeAgent.post('/api/v1/conversations').send({ participant_id: colleagueId });
+  assert.equal(withoutCsrf.status, 403);
+  const self = await employeeAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', employeeCsrf).send({ participant_id: employeeId });
+  assert.equal(self.status, 422);
+  const missing = await employeeAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', employeeCsrf).send({ participant_id: '00000000-0000-4000-8000-0000000000ff' });
+  assert.equal(missing.status, 404);
+  const inactive = await employeeAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', employeeCsrf).send({ participant_id: blockedUserId });
+  assert.equal(inactive.status, 422);
+
+  const created = await employeeAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', employeeCsrf).send({ participant_id: colleagueId });
+  assert.equal(created.status, 201);
+  const closedId = created.body.conversation.id as string;
+  assert.equal(created.body.conversation.type, 'closed');
+  assert.equal(created.body.conversation.access_type, 'participants');
+  assert.equal(created.body.conversation.title, 'Чат с Коллега');
+  assert.equal(created.body.conversation.is_participant, true);
+
+  const rows = await pool.query<{ user_id: string; member_role: string }>(
+    'SELECT user_id, member_role FROM conversation_participants WHERE conversation_id = $1 ORDER BY member_role DESC',
+    [closedId],
+  );
+  assert.deepEqual(rows.rows.map((row) => [row.user_id, row.member_role]), [
+    [employeeId, 'owner'],
+    [colleagueId, 'member'],
+  ]);
+
+  const inviteeView = await colleagueAgent.get(`/api/v1/conversations/${closedId}`);
+  assert.equal(inviteeView.status, 200);
+  assert.equal(inviteeView.body.conversation.is_participant, true);
+  const employeeList = await employeeAgent.get('/api/v1/conversations');
+  assert.equal(employeeList.body.conversations.some((item: { id: string }) => item.id === closedId), true);
+  const colleagueList = await colleagueAgent.get('/api/v1/conversations');
+  assert.equal(colleagueList.body.conversations.some((item: { id: string }) => item.id === closedId), true);
+
+  const adminView = await adminAgent.get(`/api/v1/conversations/${closedId}`);
+  assert.equal(adminView.status, 200);
+  assert.equal(adminView.body.conversation.is_participant, false);
+  const adminList = await adminAgent.get('/api/v1/conversations');
+  assert.equal(adminList.body.conversations.some((item: { id: string }) => item.id === closedId), true);
+
+  const outsiderSession = await createSession(passwordUserId);
+  const outsiderAgent = request.agent(server);
+  outsiderAgent.set('Cookie', `lotos_session=${outsiderSession.token}`);
+  const outsiderCsrf = outsiderSession.session.csrfToken;
+  assert.equal((await outsiderAgent.get(`/api/v1/conversations/${closedId}`)).status, 404);
+  const outsiderList = await outsiderAgent.get('/api/v1/conversations');
+  assert.equal(outsiderList.body.conversations.some((item: { id: string }) => item.id === closedId), false);
+
+  const message = await employeeAgent.post(`/api/v1/conversations/${closedId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'Закрытое сообщение', client_message_id: 'closed-message-1' });
+  assert.equal(message.status, 201);
+  const messageId = message.body.message.id as string;
+
+  const adminSend = await adminAgent.post(`/api/v1/conversations/${closedId}/messages`)
+    .set('X-CSRF-Token', adminCsrf).send({ body: 'Админ без приглашения', client_message_id: 'closed-admin-1' });
+  assert.equal(adminSend.status, 403);
+  assert.equal(adminSend.body.error.code, 'ACCESS_DENIED');
+  const adminEdit = await adminAgent.patch(`/api/v1/conversations/${closedId}/messages/${messageId}`)
+    .set('X-CSRF-Token', adminCsrf).send({ body: 'Попытка изменения' });
+  assert.equal(adminEdit.status, 403);
+  const adminDelete = await adminAgent.delete(`/api/v1/conversations/${closedId}/messages/${messageId}`)
+    .set('X-CSRF-Token', adminCsrf);
+  assert.equal(adminDelete.status, 403);
+  const adminHistory = await adminAgent.get(`/api/v1/conversations/${closedId}/messages`);
+  assert.equal(adminHistory.status, 200);
+  assert.equal(adminHistory.body.messages.length, 1);
+
+  const outsiderInvite = await outsiderAgent.post(`/api/v1/conversations/${closedId}/participants`)
+    .set('X-CSRF-Token', outsiderCsrf).send({ user_id: adminId });
+  assert.equal(outsiderInvite.status, 404);
+  const adminInvite = await adminAgent.post(`/api/v1/conversations/${closedId}/participants`)
+    .set('X-CSRF-Token', adminCsrf).send({ user_id: adminId });
+  assert.equal(adminInvite.status, 403);
+  const inactiveInvite = await colleagueAgent.post(`/api/v1/conversations/${closedId}/participants`)
+    .set('X-CSRF-Token', colleagueCsrf).send({ user_id: blockedUserId });
+  assert.equal(inactiveInvite.status, 422);
+  const invited = await colleagueAgent.post(`/api/v1/conversations/${closedId}/participants`)
+    .set('X-CSRF-Token', colleagueCsrf).send({ user_id: adminId });
+  assert.equal(invited.status, 201);
+  const duplicate = await colleagueAgent.post(`/api/v1/conversations/${closedId}/participants`)
+    .set('X-CSRF-Token', colleagueCsrf).send({ user_id: adminId });
+  assert.equal(duplicate.status, 409);
+
+  const adminAfterInvite = await adminAgent.get(`/api/v1/conversations/${closedId}`);
+  assert.equal(adminAfterInvite.body.conversation.is_participant, true);
+  const adminSendAfterInvite = await adminAgent.post(`/api/v1/conversations/${closedId}/messages`)
+    .set('X-CSRF-Token', adminCsrf).send({ body: 'Админ приглашён', client_message_id: 'closed-admin-2' });
+  assert.equal(adminSendAfterInvite.status, 201);
+
+  const participants = await employeeAgent.get(`/api/v1/conversations/${closedId}/participants`);
+  assert.equal(participants.status, 200);
+  assert.deepEqual(participants.body.participants.map((item: { display_name: string }) => item.display_name).sort(), ['Администратор', 'Коллега', 'Сотрудник']);
+  assert.equal((await outsiderAgent.get(`/api/v1/conversations/${closedId}/participants`)).status, 404);
+
+  const outsiderSend = await outsiderAgent.post(`/api/v1/conversations/${closedId}/messages`)
+    .set('X-CSRF-Token', outsiderCsrf).send({ body: 'Посторонний', client_message_id: 'closed-outsider-1' });
+  assert.equal(outsiderSend.status, 404);
+});
+
+test('WebSocket доставляет закрытый чат участникам и администратору-неучастнику', async () => {
+  const adminSession = await createSession(adminId);
+  const adminSocket = await openRealtime(`lotos_session=${encodeURIComponent(adminSession.token)}`);
+  const colleagueSession = await createSession(colleagueId);
+  const colleagueSocket = await openRealtime(`lotos_session=${encodeURIComponent(colleagueSession.token)}`);
+  const outsiderSession = await createSession(passwordUserId);
+  const outsiderSocket = await openRealtime(`lotos_session=${encodeURIComponent(outsiderSession.token)}`);
+
+  type ConversationEvent = { event: string; conversation: { id: string; is_participant: boolean } };
+  type MessageEvent = { event: string; message: { id: string } };
+  let outsiderReceived = false;
+  const onOutsiderMessage = (data: import('ws').RawData) => {
+    const payload = JSON.parse(data.toString()) as { conversation_id?: string };
+    if (payload.conversation_id) outsiderReceived = true;
+  };
+  outsiderSocket.on('message', onOutsiderMessage);
+
+  const adminCreatedPromise = waitForRealtime<ConversationEvent>(adminSocket, (payload) => (
+    payload.event === 'conversation.created' && payload.conversation?.title === 'Аудит'
+  ));
+  const colleagueCreatedPromise = waitForRealtime<ConversationEvent>(colleagueSocket, (payload) => (
+    payload.event === 'conversation.created' && payload.conversation?.title === 'Аудит'
+  ));
+  const created = await employeeAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', employeeCsrf).send({ participant_id: colleagueId, title: 'Аудит' });
+  assert.equal(created.status, 201);
+  const closedId = created.body.conversation.id as string;
+
+  const adminCreated = await adminCreatedPromise;
+  assert.equal(adminCreated.conversation.id, closedId);
+  assert.equal(adminCreated.conversation.is_participant, false);
+  const colleagueCreated = await colleagueCreatedPromise;
+  assert.equal(colleagueCreated.conversation.id, closedId);
+  assert.equal(colleagueCreated.conversation.is_participant, true);
+
+  const adminMessagePromise = waitForRealtime<MessageEvent>(adminSocket, (payload) => (
+    payload.event === 'message.created' && payload.message?.body === 'Сообщение для администратора'
+  ));
+  const sent = await employeeAgent.post(`/api/v1/conversations/${closedId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'Сообщение для администратора', client_message_id: 'closed-realtime-1' });
+  assert.equal(sent.status, 201);
+  const adminMessage = await adminMessagePromise;
+  assert.equal(adminMessage.message.id, sent.body.message.id);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(outsiderReceived, false);
+
+  outsiderSocket.off('message', onOutsiderMessage);
+  await new Promise<void>((resolve) => { adminSocket.once('close', () => resolve()); adminSocket.close(); });
+  await new Promise<void>((resolve) => { colleagueSocket.once('close', () => resolve()); colleagueSocket.close(); });
+  await new Promise<void>((resolve) => { outsiderSocket.once('close', () => resolve()); outsiderSocket.close(); });
 });
 
 test('команда create-admin сохраняет имя и хеш пароля в правильных полях', async () => {

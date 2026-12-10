@@ -10,6 +10,7 @@ import { adminRouter } from './routes/admin.js';
 import { authRouter } from './routes/auth.js';
 import { conversationsRouter } from './routes/conversations.js';
 import { integrationsRouter } from './routes/integrations.js';
+import { usersRouter } from './routes/users.js';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -59,6 +60,7 @@ export function createApp(): express.Express {
   });
   app.use('/api/v1', verifyOrigin);
   app.use('/api/v1/auth', authRouter);
+  app.use('/api/v1/users', usersRouter);
   app.use('/api/v1/conversations', conversationsRouter);
   app.use('/api/v1/integrations/bplus', integrationsRouter);
   app.use('/api/v1/admin', adminRouter);

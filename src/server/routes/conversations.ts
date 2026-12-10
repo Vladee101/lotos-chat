@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { requireAuth, requireCsrf } from '../auth.js';
 import {
+  addParticipant,
+  createClosedChat,
   createMessage,
   deleteMessage,
   editMessage,
@@ -8,6 +10,7 @@ import {
   getGeneralConversation,
   getHistory,
   listConversations,
+  listParticipants,
   markConversationRead,
   serializeConversation,
 } from '../conversations.js';
@@ -25,6 +28,14 @@ conversationsRouter.get('/', asyncRoute(async (req, res) => {
   res.json({ conversations: await listConversations(req.user!) });
 }));
 
+conversationsRouter.post('/', asyncRoute(async (req, res) => {
+  const conversation = await createClosedChat(req.user!, {
+    participantId: req.body?.participant_id,
+    title: req.body?.title,
+  });
+  res.status(201).json({ conversation });
+}));
+
 conversationsRouter.get('/general', asyncRoute(async (req, res) => {
   res.json({ conversation: serializeConversation(await getGeneralConversation(req.user!)) });
 }));
@@ -32,6 +43,17 @@ conversationsRouter.get('/general', asyncRoute(async (req, res) => {
 conversationsRouter.get('/:id', asyncRoute(async (req, res) => {
   const id = uuid(req.params.id, 'conversation_id');
   res.json({ conversation: serializeConversation(await getConversation(req.user!, id)) });
+}));
+
+conversationsRouter.get('/:id/participants', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'conversation_id');
+  res.json({ participants: await listParticipants(req.user!, id) });
+}));
+
+conversationsRouter.post('/:id/participants', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'conversation_id');
+  const result = await addParticipant(req.user!, id, req.body?.user_id);
+  res.status(201).json(result);
 }));
 
 conversationsRouter.get('/:id/messages', asyncRoute(async (req, res) => {

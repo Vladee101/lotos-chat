@@ -31,6 +31,15 @@ test('чат участников доступен участнику и адм�
   assert.equal(canViewConversation(admin, { accessType: 'participants' }), true);
 });
 
+test('неприглашённый администратор видит закрытый чат, но не может писать', () => {
+  assert.equal(canViewConversation({ ...admin, isActive: false }, { accessType: 'participants' }), false);
+  assert.equal(canSendMessage(admin, { accessType: 'participants', archivedAt: null }), false);
+  assert.equal(canSendMessage(admin, { accessType: 'participants', archivedAt: null }, true), true);
+  assert.equal(canSendMessage(employee, { accessType: 'participants', archivedAt: null }, true), true);
+  assert.equal(canSendMessage(employee, { accessType: 'participants', archivedAt: null }), false);
+  assert.equal(canSendMessage(admin, { accessType: 'all_employees', archivedAt: null }), true);
+});
+
 test('архивный чат остаётся доступен для чтения, но не для отправки', () => {
   const archived = { accessType: 'all_employees' as const, archivedAt: new Date().toISOString() };
   assert.equal(canViewConversation(employee, archived), true);

@@ -3,9 +3,9 @@ import { canSendMessage, canViewConversation, isParticipant } from './access.js'
 import { getContract } from './bplus.js';
 import { pool, withTransaction, type DbClient } from './db/index.js';
 import { errors } from './errors.js';
-import { broadcastConversation } from './realtime.js';
+import { broadcastConversation, broadcastUser } from './realtime.js';
 import type { AuthUser } from './types.js';
-import { uuid } from './validators.js';
+import { optionalString, uuid } from './validators.js';
 
 const GENERAL_MESSAGE_LIMIT = 500;
 
@@ -18,6 +18,7 @@ export function serializeConversation(row: Record<string, unknown>): Record<stri
     id: row.id,
     type: row.type,
     access_type: row.access_type,
+    is_participant: Boolean(row.is_participant),
     title: row.title,
     created_at: iso(row.created_at),
     archived_at: row.archived_at ? iso(row.archived_at) : null,
@@ -79,6 +80,8 @@ function conversationColumns(userParameter: string): string {
     lm.id AS last_message_id, lm.body AS last_message_body, lm.created_at AS last_message_created_at,
     lm.edited_at AS last_message_edited_at, lm.deleted_at AS last_message_deleted_at,
     lm.display_name AS last_message_author,
+    EXISTS(SELECT 1 FROM conversation_participants cp
+           WHERE cp.conversation_id = c.id AND cp.user_id = ${userParameter}) AS is_participant,
     (SELECT COUNT(*)::integer FROM messages unread
      WHERE unread.conversation_id = c.id AND unread.author_id <> ${userParameter}
        AND unread.deleted_at IS NULL
@@ -88,7 +91,7 @@ function conversationColumns(userParameter: string): string {
 }
 
 async function authorizeConversation(db: DbClient, user: AuthUser, row: Record<string, unknown>): Promise<void> {
-  const participant = row.access_type === 'participants' && user.role !== 'admin'
+  const participant = row.access_type === 'participants'
     ? await isParticipant(db, row.id as string, user.id)
     : false;
   const conversation = {
@@ -278,15 +281,15 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
     );
     const conversation = conversationResult.rows[0];
     if (!conversation) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
-    const participant = conversation.access_type === 'participants' && user.role !== 'admin'
+    const participant = conversation.access_type === 'participants'
       ? await isParticipant(client, conversationId, user.id) : false;
-    if (!canViewConversation(user, {
-      accessType: conversation.access_type,
-    }, participant)) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
-    if (!canSendMessage(user, {
-      accessType: conversation.access_type,
+    const access = {
+      accessType: conversation.access_type as 'all_employees' | 'participants',
       archivedAt: conversation.archived_at ? iso(conversation.archived_at) : null,
-    }, participant)) throw new Error('ARCHIVED');
+    };
+    if (!canViewConversation(user, access, participant)) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
+    if (access.archivedAt) throw new Error('ARCHIVED');
+    if (!canSendMessage(user, access, participant)) throw errors.access();
     if (contract && conversation.type !== 'general') throw errors.validation('Карточку договора можно отправить только в общий чат');
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO messages (conversation_id, author_id, body, client_message_id)
@@ -368,15 +371,17 @@ async function mutateMessage(
     );
     const conversation = conversationResult.rows[0];
     if (!conversation) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
-    const participant = conversation.access_type === 'participants' && user.role !== 'admin'
+    const participant = conversation.access_type === 'participants'
       ? await isParticipant(client, conversationId, user.id) : false;
-    if (!canViewConversation(user, { accessType: conversation.access_type }, participant)) {
+    const access = {
+      accessType: conversation.access_type as 'all_employees' | 'participants',
+      archivedAt: conversation.archived_at ? iso(conversation.archived_at) : null,
+    };
+    if (!canViewConversation(user, access, participant)) {
       throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
     }
-    if (!canSendMessage(user, {
-      accessType: conversation.access_type,
-      archivedAt: conversation.archived_at ? iso(conversation.archived_at) : null,
-    }, participant)) throw new Error('ARCHIVED');
+    if (access.archivedAt) throw new Error('ARCHIVED');
+    if (!canSendMessage(user, access, participant)) throw errors.access();
 
     const messageResult = await client.query(
       'SELECT * FROM messages WHERE id = $1 AND conversation_id = $2 FOR UPDATE',
@@ -466,4 +471,109 @@ export async function findOrCreateContractChat(user: AuthUser, externalId: strin
     if (!duplicate.rows[0]) throw error;
     return serializeConversation(await getConversation(user, duplicate.rows[0].conversation_id));
   }
+}
+
+export async function createClosedChat(
+  user: AuthUser,
+  input: { participantId: unknown; title: unknown },
+): Promise<Record<string, unknown>> {
+  const participantId = uuid(input.participantId, 'participant_id');
+  if (participantId === user.id) throw errors.validation('Нельзя создать закрытый чат с самим собой');
+  const title = optionalString(input.title, 255);
+  const invitee = await pool.query<{ display_name: string; is_active: boolean }>(
+    'SELECT display_name, is_active FROM users WHERE id = $1',
+    [participantId],
+  );
+  if (!invitee.rows[0]) throw errors.notFound('USER_NOT_FOUND', 'Пользователь не найден');
+  if (!invitee.rows[0].is_active) throw errors.validation('Пригласить можно только активного сотрудника');
+
+  const conversationId = await withTransaction(async (client) => {
+    const inserted = await client.query<{ id: string }>(
+      `INSERT INTO conversations (type, access_type, title, created_by)
+       VALUES ('closed', 'participants', $1, $2) RETURNING id`,
+      [title || `Чат с ${invitee.rows[0].display_name}`, user.id],
+    );
+    const id = inserted.rows[0].id;
+    await client.query(
+      `INSERT INTO conversation_participants (conversation_id, user_id, member_role)
+       VALUES ($1, $2, 'owner'), ($1, $3, 'member')`,
+      [id, user.id, participantId],
+    );
+    return id;
+  });
+  const conversation = serializeConversation(await getConversation(user, conversationId));
+  const snapshots = new Map<string, Promise<Record<string, unknown>>>();
+  await broadcastConversation('conversation.created', conversationId, (userId) => {
+    let snapshot = snapshots.get(userId);
+    if (!snapshot) {
+      snapshot = getConversationSnapshot(userId, conversationId);
+      snapshots.set(userId, snapshot);
+    }
+    return snapshot.then((current) => ({ conversation: current }));
+  });
+  return conversation;
+}
+
+export async function listParticipants(user: AuthUser, conversationId: string): Promise<Record<string, unknown>[]> {
+  await getConversation(user, conversationId);
+  const result = await pool.query(
+    `SELECT cp.user_id, cp.member_role, cp.created_at, u.display_name, u.role
+     FROM conversation_participants cp JOIN users u ON u.id = cp.user_id
+     WHERE cp.conversation_id = $1
+     ORDER BY cp.created_at, u.display_name, cp.user_id`,
+    [conversationId],
+  );
+  return result.rows.map((row) => ({
+    user_id: row.user_id,
+    display_name: row.display_name,
+    role: row.role,
+    member_role: row.member_role,
+    created_at: iso(row.created_at),
+  }));
+}
+
+export async function addParticipant(
+  user: AuthUser,
+  conversationId: string,
+  inputUserId: unknown,
+): Promise<{ participants: Record<string, unknown>[] }> {
+  const newUserId = uuid(inputUserId, 'user_id');
+  await withTransaction(async (client) => {
+    const conversationResult = await client.query(
+      'SELECT * FROM conversations WHERE id = $1 FOR UPDATE',
+      [conversationId],
+    );
+    const conversation = conversationResult.rows[0];
+    if (!conversation) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
+    const participant = conversation.access_type === 'participants'
+      ? await isParticipant(client, conversationId, user.id) : false;
+    const access = {
+      accessType: conversation.access_type as 'all_employees' | 'participants',
+      archivedAt: conversation.archived_at ? iso(conversation.archived_at) : null,
+    };
+    if (!canViewConversation(user, access, participant)) {
+      throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
+    }
+    if (conversation.access_type !== 'participants' || !participant) throw errors.access();
+    const target = await client.query<{ is_active: boolean }>(
+      'SELECT is_active FROM users WHERE id = $1',
+      [newUserId],
+    );
+    if (!target.rows[0]) throw errors.notFound('USER_NOT_FOUND', 'Пользователь не найден');
+    if (!target.rows[0].is_active) throw errors.validation('Пригласить можно только активного сотрудника');
+    try {
+      await client.query(
+        `INSERT INTO conversation_participants (conversation_id, user_id, member_role)
+         VALUES ($1, $2, 'member')`,
+        [conversationId, newUserId],
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') throw errors.conflict('Сотрудник уже участник чата');
+      throw error;
+    }
+  });
+  const participants = await listParticipants(user, conversationId);
+  broadcastUser('conversation.created', newUserId, { conversation: await getConversationSnapshot(newUserId, conversationId) });
+  await broadcastConversation('participants.updated', conversationId, { participants });
+  return { participants };
 }

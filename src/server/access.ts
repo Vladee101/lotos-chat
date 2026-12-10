@@ -12,7 +12,11 @@ export function canViewConversation(user: AuthUser, conversation: Pick<Conversat
 }
 
 export function canSendMessage(user: AuthUser, conversation: Pick<Conversation, 'accessType' | 'archivedAt'>, isParticipant = false): boolean {
-  return !conversation.archivedAt && canViewConversation(user, conversation, isParticipant);
+  if (!canViewConversation(user, conversation, isParticipant)) return false;
+  if (conversation.archivedAt) return false;
+  // В закрытом чате администратор без участия видит историю, но пишет только после приглашения.
+  if (conversation.accessType === 'participants' && !isParticipant) return false;
+  return true;
 }
 
 export async function isParticipant(db: DbClient, conversationId: string, userId: string): Promise<boolean> {

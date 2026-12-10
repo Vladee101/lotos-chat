@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type UIEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../auth';
-import { api, formatTime, openContract, type Conversation, type Contract, type Message, type MessageMutation } from '../api';
+import { api, formatTime, openContract, type Conversation, type Contract, type Message, type MessageMutation, type Participant, type User } from '../api';
 import { playMessageNotification } from '../notificationSound';
 import ContractSearch from './ContractSearch';
+import EmployeePicker from './EmployeePicker';
 import Modal from './Modal';
 import Shell from './Shell';
 
@@ -42,6 +43,10 @@ export default function ChatPage() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [newMessages, setNewMessages] = useState(false);
   const [mobileList, setMobileList] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [pickerBusyId, setPickerBusyId] = useState<string | null>(null);
+  const [participants, setParticipants] = useState<Participant[]>([]);
   const selectedRef = useRef(selectedId);
   const currentRef = useRef(current);
   const messagesRef = useRef(messages);
@@ -79,6 +84,12 @@ export default function ChatPage() {
     const latest = messagesRef.current[messagesRef.current.length - 1];
     if (conversationId && latest?.conversation_id === conversationId) markRead(conversationId, latest.id);
   }, [markRead]);
+
+  const loadParticipants = useCallback((conversationId: string) => {
+    api<{ participants: Participant[] }>(`/conversations/${conversationId}/participants`)
+      .then((result) => { if (selectedRef.current === conversationId) setParticipants(result.participants); })
+      .catch(() => { if (selectedRef.current === conversationId) setParticipants([]); });
+  }, []);
 
   const receiveMessage = useCallback((message: Message) => {
     const isNew = !seenMessageIdsRef.current.has(message.id);
@@ -162,6 +173,7 @@ export default function ChatPage() {
     setEditingId(null);
     setDeleteTarget(null);
     setNewMessages(false);
+    setParticipants([]);
     Promise.all([
       api<{ conversation: Conversation }>(`/conversations/${selectedId}`),
       api<{ messages: Message[]; has_more: boolean; next_before: string | null }>(`/conversations/${selectedId}/messages?limit=50`),
@@ -175,10 +187,11 @@ export default function ChatPage() {
       scrollBottom();
       const latest = history.messages[history.messages.length - 1];
       if (latest) markRead(selectedId, latest.id);
+      if (conversationResult.conversation.type === 'closed') loadParticipants(selectedId);
     }).catch((reason) => { if (!cancelled) setError(reason.message); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [selectedId, scrollBottom, markRead]);
+  }, [selectedId, scrollBottom, markRead, loadParticipants]);
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -241,6 +254,7 @@ export default function ChatPage() {
           }
           if (data.event === 'messages.pruned') applyMessagesPruned(data.conversation, data.message_ids);
           if (data.event === 'conversation.created') setConversations((items) => items.some((item) => item.id === data.conversation.id) ? items : [data.conversation, ...items]);
+          if (data.event === 'participants.updated' && data.conversation_id === selectedRef.current) loadParticipants(data.conversation_id);
           if (data.event === 'conversation.deleted') {
             setConversations((items) => items.filter((item) => item.id !== data.conversation_id));
             readMessagesRef.current.delete(data.conversation_id);
@@ -274,7 +288,7 @@ export default function ChatPage() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [receiveMessage, applyMessageMutation, applyMessagesPruned, navigate]);
+  }, [receiveMessage, applyMessageMutation, applyMessagesPruned, loadParticipants, navigate]);
 
   async function sendMessage(body: string, entity?: { external_id: string }): Promise<void> {
     const normalized = body.trim();
@@ -301,7 +315,7 @@ export default function ChatPage() {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!composer.trim() || sending || current?.archived_at) return;
+    if (!composer.trim() || sending || !canSend) return;
     try { await sendMessage(composer); } catch { /* Error and unsent text remain visible. */ }
   }
 
@@ -359,6 +373,39 @@ export default function ChatPage() {
     setMobileList(false);
   }
 
+  async function createClosedChat(employee: User, chatTitle: string) {
+    setPickerBusyId(employee.id);
+    setError('');
+    try {
+      const result = await api<{ conversation: Conversation }>('/conversations', {
+        method: 'POST',
+        body: JSON.stringify({ participant_id: employee.id, title: chatTitle || undefined }),
+      });
+      setConversations((items) => items.some((item) => item.id === result.conversation.id) ? items : [result.conversation, ...items]);
+      setPickerOpen(false);
+      navigate(`/chats/${result.conversation.id}`);
+      setMobileList(false);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Не удалось создать закрытый чат');
+    } finally { setPickerBusyId(null); }
+  }
+
+  async function inviteEmployee(employee: User) {
+    if (!selectedId) return;
+    setPickerBusyId(employee.id);
+    setError('');
+    try {
+      const result = await api<{ participants: Participant[] }>(`/conversations/${selectedId}/participants`, {
+        method: 'POST',
+        body: JSON.stringify({ user_id: employee.id }),
+      });
+      setParticipants(result.participants);
+      setInviteOpen(false);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Не удалось пригласить сотрудника');
+    } finally { setPickerBusyId(null); }
+  }
+
   async function openExternal(id: string) {
     try { await openContract(id); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось открыть договор'); }
   }
@@ -388,16 +435,24 @@ export default function ChatPage() {
 
   const activeConversation = conversations.find((item) => item.id === selectedId);
   const displayCurrent = current ?? activeConversation ?? null;
+  const canSend = Boolean(displayCurrent) && !displayCurrent?.archived_at
+    && (displayCurrent?.access_type !== 'participants' || displayCurrent?.is_participant);
+  const closedSubtitle = participants.length
+    ? `Закрытый чат · ${participants.map((item) => item.display_name).join(', ')}`
+    : 'Закрытый чат';
 
   return <Shell>
     <main className={`chat-layout ${mobileList ? 'show-mobile-list' : ''}`}>
       <aside className="chat-sidebar">
         <div className="sidebar-heading"><div><span className="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>Чаты</h1></div><button className="icon-button mobile-close" onClick={() => setMobileList(false)}>×</button></div>
-        <button className="button button-primary button-full find-contract" onClick={() => setSearchOpen(true)}><span className="plus">+</span> Найти договор</button>
+        <div className="sidebar-actions">
+          <button className="button button-primary" onClick={() => setPickerOpen(true)}><span className="plus">+</span> Новый чат</button>
+          <button className="button button-secondary" onClick={() => setSearchOpen(true)}>Найти договор</button>
+        </div>
         <div className="conversation-list">
           {conversations.length === 0 && <div className="sidebar-skeleton"><span /><span /><span /></div>}
           {conversations.map((conversation) => <button key={conversation.id} className={`conversation-item ${conversation.id === selectedId ? 'active' : ''} ${conversation.unread_count > 0 ? 'unread' : ''}`} onClick={() => { navigate(`/chats/${conversation.id}`); setMobileList(false); }}>
-            <span className={`conversation-icon ${conversation.type}`}>{conversation.type === 'general' ? 'Л' : 'Д'}</span>
+            <span className={`conversation-icon ${conversation.type}`}>{conversation.type === 'general' ? 'Л' : conversation.type === 'closed' ? 'З' : 'Д'}</span>
             <span className="conversation-copy"><span className="conversation-title"><strong>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? formatTime(conversation.last_message.created_at) : ''}</time>{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет'}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
           </button>)}
         </div>
@@ -408,8 +463,9 @@ export default function ChatPage() {
         {!connected && <div className="connection-banner"><span className="loader" />Восстанавливаем соединение… История сохранена.</div>}
         <header className="chat-header">
           <button className="button button-secondary mobile-chats" onClick={() => setMobileList(true)}>Чаты</button>
-          <div className="chat-header-icon">{displayCurrent?.type === 'contract' ? 'Д' : 'Л'}</div>
-          <div className="chat-header-copy"><h2>{displayCurrent?.title ?? 'Загрузка чата…'}</h2><p>{displayCurrent?.type === 'contract' ? displayCurrent.contract?.client_name : 'Единый чат всех сотрудников'}</p></div>
+          <div className="chat-header-icon">{displayCurrent?.type === 'contract' ? 'Д' : displayCurrent?.type === 'closed' ? 'З' : 'Л'}</div>
+          <div className="chat-header-copy"><h2>{displayCurrent?.title ?? 'Загрузка чата…'}</h2><p>{displayCurrent?.type === 'contract' ? displayCurrent.contract?.client_name : displayCurrent?.type === 'closed' ? closedSubtitle : 'Единый чат всех сотрудников'}</p></div>
+          {displayCurrent?.type === 'closed' && displayCurrent.is_participant && !displayCurrent.archived_at && <button className="button button-secondary" onClick={() => setInviteOpen(true)}>Пригласить</button>}
           {displayCurrent?.contract && <button className="button button-secondary" onClick={() => openExternal(displayCurrent.contract!.external_id)}>Открыть договор ↗</button>}
         </header>
 
@@ -442,7 +498,7 @@ export default function ChatPage() {
                     </div>
                   </form> : message.body && <div className="message-text">{message.body}</div>}
                   {message.entity && <div className="contract-card"><div className="contract-card-top"><span className="contract-source">КАРТОЧКА B+</span><span>ID {message.entity.external_id}</span></div><strong>{message.entity.display_number || 'Договор'}</strong><p>{message.entity.display_title}</p><div className="contract-card-actions"><button className="button button-secondary" onClick={() => openExternal(message.entity!.external_id)}>Открыть договор ↗</button><button className="button button-primary" onClick={() => openChat({ id: message.entity!.external_id, number: message.entity!.display_number, clientName: message.entity!.display_title })}>Чат договора</button></div></div>}
-                  {own && !editing && !current?.archived_at && <div className="message-actions">
+                  {own && !editing && canSend && <div className="message-actions">
                     <button className="text-button" onClick={() => startEditing(message)}>Изменить</button>
                     <button className="text-button danger" onClick={() => setDeleteTarget(message)}>Удалить</button>
                   </div>}
@@ -454,7 +510,7 @@ export default function ChatPage() {
         </div>
 
         <footer className="composer-wrap">
-          {current?.archived_at ? <div className="archived-notice">Чат переведён в архив. История доступна, отправка недоступна.</div> : <form className="composer" onSubmit={submit}><textarea value={composer} onChange={(e) => setComposer(e.target.value)} placeholder="Напишите сообщение…" maxLength={4000} rows={1} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(e); } }} /><button className="send-button" disabled={sending || !composer.trim() || !selectedId} aria-label="Отправить сообщение">{sending ? <span className="loader loader-light" /> : '→'}</button></form>}
+          {displayCurrent?.archived_at ? <div className="archived-notice">Чат переведён в архив. История доступна, отправка недоступна.</div> : displayCurrent?.type === 'closed' && !displayCurrent.is_participant ? <div className="readonly-notice">Закрытый чат: режим только чтения. Отправка станет доступна после приглашения.</div> : <form className="composer" onSubmit={submit}><textarea value={composer} onChange={(e) => setComposer(e.target.value)} placeholder="Напишите сообщение…" maxLength={4000} rows={1} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(e); } }} /><button className="send-button" disabled={sending || !composer.trim() || !selectedId} aria-label="Отправить сообщение">{sending ? <span className="loader loader-light" /> : '→'}</button></form>}
           <div className="composer-hint">{sending ? 'Отправляется…' : 'Enter — отправить · Shift + Enter — новая строка'}<span>{composer.length}/4000</span></div>
         </footer>
       </section>
@@ -469,5 +525,7 @@ export default function ChatPage() {
       </div>
     </Modal>}
     {searchOpen && <ContractSearch allowCard={displayCurrent?.type === 'general'} onClose={() => setSearchOpen(false)} onOpenChat={openChat} onSendCard={async (contract) => { await sendMessage('', { external_id: contract.id }); }} />}
+    {pickerOpen && <EmployeePicker title="Новый закрытый чат" actionLabel="Создать чат" busyLabel="Создаём…" allowTitle busy={pickerBusyId} excludeUserIds={user ? [user.id] : []} onClose={() => setPickerOpen(false)} onPick={createClosedChat} />}
+    {inviteOpen && <EmployeePicker title="Пригласить в закрытый чат" actionLabel="Пригласить" busyLabel="Приглашаем…" busy={pickerBusyId} excludeUserIds={participants.map((item) => item.user_id)} onClose={() => setInviteOpen(false)} onPick={(employee) => inviteEmployee(employee)} />}
   </Shell>;
 }

@@ -16,7 +16,7 @@ export interface AuthSession {
 
 export interface Conversation {
   id: string;
-  type: 'general' | 'contract';
+  type: 'general' | 'contract' | 'closed';
   accessType: 'all_employees' | 'participants';
   title: string;
   createdBy: string | null;

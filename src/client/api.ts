@@ -20,13 +20,23 @@ export interface Contract {
 
 export interface Conversation {
   id: string;
-  type: 'general' | 'contract';
+  type: 'general' | 'contract' | 'closed';
+  access_type: 'all_employees' | 'participants';
+  is_participant?: boolean;
   title: string;
   archived_at: string | null;
   last_activity_at: string;
   unread_count: number;
   last_message?: { id: string; body: string; author_name: string; created_at: string; edited_at: string | null; deleted_at: string | null } | null;
   contract?: { external_id: string; number: string; client_name: string } | null;
+}
+
+export interface Participant {
+  user_id: string;
+  display_name: string;
+  role: 'employee' | 'admin';
+  member_role: string;
+  created_at: string;
 }
 
 export interface Message {
