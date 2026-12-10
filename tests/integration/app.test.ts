@@ -622,6 +622,28 @@ test('администратор безвозвратно удаляет чат 
 test('администрирование, защита последнего администратора и блокировка сессий', async () => {
   const forbidden = await employeeAgent.post('/api/v1/admin/users').set('X-CSRF-Token', employeeCsrf).send({});
   assert.equal(forbidden.status, 403);
+  // Регрессия: дубликат логина без учёта регистра даёт конфликт, а не запись в БД.
+  const duplicate = await adminAgent.post('/api/v1/admin/users')
+    .set('X-CSRF-Token', adminCsrf)
+    .send({ login: 'Employee', display_name: 'Дубль', password, role: 'employee' });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.body.error.code, 'CONFLICT');
+  // Формат логина: 3-100 символов, латиница/цифры/точка/дефис/подчёркивание.
+  for (const badLogin of ['ab', 'bad login', 'кириллица', 'bad!login']) {
+    const invalid = await adminAgent.post('/api/v1/admin/users')
+      .set('X-CSRF-Token', adminCsrf)
+      .send({ login: badLogin, display_name: 'Некорректный логин', password, role: 'employee' });
+    assert.equal(invalid.status, 422);
+  }
+  const numeric = await adminAgent.post('/api/v1/admin/users')
+    .set('X-CSRF-Token', adminCsrf)
+    .send({ login: 12345, display_name: 'Числовой логин', password, role: 'employee' });
+  assert.equal(numeric.status, 422);
+  const formatted = await adminAgent.post('/api/v1/admin/users')
+    .set('X-CSRF-Token', adminCsrf)
+    .send({ login: 'new.employee-01', display_name: 'Форматный логин', password, role: 'employee' });
+  assert.equal(formatted.status, 201);
+  assert.equal(formatted.body.user.login, 'new.employee-01');
   const lastAdmin = await adminAgent.patch(`/api/v1/admin/users/${adminId}`)
     .set('X-CSRF-Token', adminCsrf).send({ is_active: false });
   assert.equal(lastAdmin.status, 409);

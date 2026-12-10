@@ -37,6 +37,9 @@ adminRouter.get('/users', asyncRoute(async (_req, res) => {
 
 adminRouter.post('/users', asyncRoute(async (req, res) => {
   const login = requiredString(req.body?.login, 'login', 100);
+  if (!/^[a-zA-Z0-9._-]{3,100}$/.test(login)) {
+    throw errors.validation('Логин должен содержать от 3 до 100 символов: латинские буквы, цифры, точки, дефисы и подчёркивания');
+  }
   const displayName = requiredString(req.body?.display_name, 'display_name', 150);
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const role = req.body?.role ?? 'employee';
