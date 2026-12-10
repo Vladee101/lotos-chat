@@ -422,7 +422,7 @@ export default function ChatPage() {
       setHasMore(result.has_more);
       setNextBefore(result.next_before);
       requestAnimationFrame(() => { if (element) element.scrollTop = element.scrollHeight - oldHeight + oldTop; });
-    } catch (reason) { setError(reason.message); } finally { setLoadingMore(false); }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось загрузить историю'); } finally { setLoadingMore(false); }
   }
 
   function onScroll(event: UIEvent<HTMLDivElement>) {

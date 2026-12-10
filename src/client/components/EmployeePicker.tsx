@@ -29,11 +29,12 @@ export default function EmployeePicker({ title, actionLabel, busyLabel, allowTit
 
   const excluded = new Set(excludeUserIds);
   const normalized = query.trim().toLowerCase();
+  // Поля страхуются от undefined: отсутствие данных сотрудника не должно ломать весь интерфейс.
   const filtered = employees
     .filter((employee) => !excluded.has(employee.id))
     .filter((employee) => !normalized
-      || employee.display_name.toLowerCase().includes(normalized)
-      || employee.login.toLowerCase().includes(normalized));
+      || (employee.display_name ?? '').toLowerCase().includes(normalized)
+      || (employee.login ?? '').toLowerCase().includes(normalized));
 
   return <Modal title={title} onClose={onClose} wide>
     <div className="modal-body">
@@ -45,8 +46,8 @@ export default function EmployeePicker({ title, actionLabel, busyLabel, allowTit
         {loading && <div className="center-state"><span className="loader" />Загружаем каталог…</div>}
         {!loading && filtered.length === 0 && <div className="empty-state compact"><strong>Сотрудники не найдены</strong><p>Измените запрос или уточните имя сотрудника.</p></div>}
         {!loading && filtered.map((employee) => <article className="employee-item" key={employee.id}>
-          <span className="avatar">{employee.display_name.slice(0, 1).toUpperCase()}</span>
-          <div className="employee-copy"><strong>{employee.display_name}</strong><small>{employee.login}{employee.role === 'admin' ? ' · Администратор' : ''}</small></div>
+          <span className="avatar">{(employee.display_name ?? employee.login ?? '?').slice(0, 1).toUpperCase()}</span>
+          <div className="employee-copy"><strong>{employee.display_name}</strong><small>{employee.login ?? ''}{employee.role === 'admin' ? ' · Администратор' : ''}</small></div>
           <button className="button button-primary button-small" disabled={Boolean(busy)} onClick={() => void onPick(employee, chatTitle.trim())}>{busy === employee.id ? busyLabel : actionLabel}</button>
         </article>)}
       </div>

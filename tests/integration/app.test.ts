@@ -645,8 +645,12 @@ test('каталог сотрудников содержит только акт
   assert.ok(ids.includes(adminId));
   assert.ok(ids.includes(colleagueId));
   assert.ok(!ids.includes(blockedUserId));
+  // Регрессия: каталог обязан отдавать login — клиент ищет сотрудников и по логину.
+  for (const item of catalog.body.users) assert.equal(typeof item.login, 'string');
   const search = await employeeAgent.get('/api/v1/users').query({ q: 'Коллега' });
   assert.deepEqual(search.body.users.map((item: { id: string }) => item.id), [colleagueId]);
+  assert.equal(search.body.users[0].login, 'colleague');
+  assert.equal(search.body.users[0].display_name, 'Коллега');
   const foreign = await employeeAgent.get('/api/v1/admin/users');
   assert.equal(foreign.status, 403);
 });

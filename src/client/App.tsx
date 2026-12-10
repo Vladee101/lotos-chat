@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth';
 import ChatPage from './components/ChatPage';
 import AdminPage from './components/AdminPage';
+import ErrorBoundary from './components/ErrorBoundary';
 import LoginPage from './components/LoginPage';
 
 function Protected({ children }: { children: ReactNode }) {
@@ -27,5 +28,5 @@ function RoutesView() {
 }
 
 export default function App() {
-  return <AuthProvider><RoutesView /></AuthProvider>;
+  return <ErrorBoundary><AuthProvider><RoutesView /></AuthProvider></ErrorBoundary>;
 }

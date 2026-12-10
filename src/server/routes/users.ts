@@ -16,7 +16,7 @@ usersRouter.get('/', asyncRoute(async (req, res) => {
     condition += ` AND (u.display_name ILIKE $1 ESCAPE '\\' OR u.login ILIKE $1 ESCAPE '\\')`;
   }
   const result = await pool.query(
-    `SELECT u.id, u.display_name, u.role FROM users u ${condition} ORDER BY u.display_name, u.id`,
+    `SELECT u.id, u.login, u.display_name, u.role FROM users u ${condition} ORDER BY u.display_name, u.id`,
     values,
   );
   res.json({ users: result.rows });
