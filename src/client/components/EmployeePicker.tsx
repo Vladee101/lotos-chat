@@ -37,7 +37,7 @@ export default function EmployeePicker({ title, actionLabel, busyLabel, allowTit
       || (employee.login ?? '').toLowerCase().includes(normalized));
 
   return <Modal title={title} onClose={onClose} wide>
-    <div className="modal-body">
+    <div className="modal-body employee-picker">
       {allowTitle && <label>Название чата<input value={chatTitle} onChange={(event) => setChatTitle(event.target.value)} maxLength={255} placeholder="Оставьте пустым — «Чат с …»" aria-label="Название закрытого чата" /></label>}
       <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Имя или логин сотрудника" aria-label="Поиск сотрудника" />
       <p className="field-hint">В каталоге только активные сотрудники. Выберите того, кого нужно пригласить в закрытый чат.</p>
