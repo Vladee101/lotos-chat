@@ -873,6 +873,62 @@ test('администратор удаляет закрытый чат, уча�
   await new Promise<void>((resolve) => { socket.once('close', () => resolve()); socket.close(); });
 });
 
+test('администратор очищает общий чат', async () => {
+  const before = await pool.query<{ count: string }>('SELECT count(*) FROM messages WHERE conversation_id = $1', [generalId]);
+  assert.ok(Number(before.rows[0].count) > 0);
+
+  const forbidden = await employeeAgent.post('/api/v1/admin/conversations/general/clear')
+    .set('X-CSRF-Token', employeeCsrf);
+  assert.equal(forbidden.status, 403);
+  const withoutCsrf = await adminAgent.post('/api/v1/admin/conversations/general/clear');
+  assert.equal(withoutCsrf.status, 403);
+
+  const employeeSession = await createSession(employeeId);
+  const socket = await openRealtime('lotos_session=' + encodeURIComponent(employeeSession.token));
+  type PrunedEvent = { event: string; message_ids: string[]; conversation: { unread_count: number } };
+  const prunedPromise = waitForRealtime<PrunedEvent>(socket, (payload) => payload.event === 'messages.pruned');
+
+  const cleared = await adminAgent.post('/api/v1/admin/conversations/general/clear')
+    .set('X-CSRF-Token', adminCsrf);
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.conversation_id, generalId);
+  assert.equal(cleared.body.message_count, Number(before.rows[0].count));
+
+  const pruned = await prunedPromise;
+  assert.equal(pruned.message_ids.length, Number(before.rows[0].count));
+
+  assert.equal(Number((await pool.query<{ count: string }>('SELECT count(*) FROM messages WHERE conversation_id = $1', [generalId])).rows[0].count), 0);
+  assert.equal(Number((await pool.query<{ count: string }>(
+    'SELECT count(*) FROM message_entity_links l JOIN messages m ON m.id = l.message_id WHERE m.conversation_id = $1',
+    [generalId],
+  )).rows[0].count), 0);
+  const markers = await pool.query<{ last_read_message_id: string | null }>(
+    'SELECT last_read_message_id FROM conversation_reads WHERE conversation_id = $1',
+    [generalId],
+  );
+  assert.ok(markers.rows.length > 0);
+  for (const marker of markers.rows) assert.equal(marker.last_read_message_id, null);
+
+  const history = await employeeAgent.get('/api/v1/conversations/' + generalId + '/messages');
+  assert.equal(history.status, 200);
+  assert.deepEqual(history.body.messages, []);
+
+  const after = await employeeAgent.post('/api/v1/conversations/' + generalId + '/messages')
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'После очистки', client_message_id: 'after-clear-1' });
+  assert.equal(after.status, 201);
+  const adminView = await adminAgent.get('/api/v1/conversations/' + generalId);
+  assert.equal(adminView.body.conversation.unread_count, 1);
+
+  const auditLog = await pool.query(
+    "SELECT metadata FROM admin_audit_log WHERE action = 'admin.general_chat_cleared' AND target_id = $1",
+    [generalId],
+  );
+  assert.equal(auditLog.rowCount, 1);
+  assert.equal((auditLog.rows[0].metadata as { message_count?: number }).message_count, Number(before.rows[0].count));
+
+  await new Promise<void>((resolve) => { socket.once('close', () => resolve()); socket.close(); });
+});
+
 test('администратор удаляет сотрудника: обезличивание, сессии, каталог и журнал', async () => {
   const created = await adminAgent.post('/api/v1/admin/users')
     .set('X-CSRF-Token', adminCsrf)

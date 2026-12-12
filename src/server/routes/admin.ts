@@ -4,7 +4,7 @@ import { Router } from 'express';
 import { audit } from '../audit.js';
 import { requireAdmin, requireAuth, requireCsrf } from '../auth.js';
 import { config } from '../config.js';
-import { listConversations } from '../conversations.js';
+import { clearGeneralChat, listConversations } from '../conversations.js';
 import { pool, withTransaction } from '../db/index.js';
 import { errors } from '../errors.js';
 import { asyncRoute } from '../http.js';
@@ -188,6 +188,15 @@ adminRouter.delete('/conversations/:id', asyncRoute(async (req, res) => {
   });
   for (const userId of deleted.recipientIds) broadcastUser('conversation.deleted', userId, { conversation_id: id });
   res.json({ conversation_id: id });
+}));
+
+// Очистка общего чата: безвозвратное удаление всех его сообщений. Только для type = 'general'.
+adminRouter.post('/conversations/general/clear', asyncRoute(async (req, res) => {
+  const result = await clearGeneralChat();
+  await audit(req, 'admin.general_chat_cleared', 'conversation', result.conversationId, {
+    message_count: result.messageCount,
+  });
+  res.json({ conversation_id: result.conversationId, message_count: result.messageCount });
 }));
 
 adminRouter.get('/audit-log', asyncRoute(async (_req, res) => {

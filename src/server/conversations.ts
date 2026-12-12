@@ -577,3 +577,32 @@ export async function addParticipant(
   await broadcastConversation('participants.updated', conversationId, { participants });
   return { participants };
 }
+
+// Очистка общего чата администратором: удаляет все сообщения (карточки договоров удаляются
+// каскадом вместе с сообщениями), маркеры прочтения сбрасываются через FK ON DELETE SET NULL.
+// Событие messages.pruned переиспользуется: клиент уже умеет убирать такие сообщения из истории.
+export async function clearGeneralChat(): Promise<{ conversationId: string; messageCount: number }> {
+  const result = await withTransaction(async (client) => {
+    const generalResult = await client.query<{ id: string }>(
+      "SELECT id FROM conversations WHERE type = 'general' FOR UPDATE",
+    );
+    const general = generalResult.rows[0];
+    if (!general) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Общий чат не найден');
+    const deleted = await client.query<{ id: string }>(
+      'DELETE FROM messages WHERE conversation_id = $1 RETURNING id',
+      [general.id],
+    );
+    await client.query('UPDATE conversations SET last_activity_at = now() WHERE id = $1', [general.id]);
+    return { conversationId: general.id, messageIds: deleted.rows.map((row) => row.id) };
+  });
+  const snapshots = new Map<string, Promise<Record<string, unknown>>>();
+  await broadcastConversation('messages.pruned', result.conversationId, (userId) => {
+    let snapshot = snapshots.get(userId);
+    if (!snapshot) {
+      snapshot = getConversationSnapshot(userId, result.conversationId);
+      snapshots.set(userId, snapshot);
+    }
+    return snapshot.then((conversation) => ({ message_ids: result.messageIds, conversation }));
+  });
+  return { conversationId: result.conversationId, messageCount: result.messageIds.length };
+}
