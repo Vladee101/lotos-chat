@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth';
+import Brand, { VolcanoIcon } from './Brand';
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -28,17 +29,17 @@ export default function LoginPage() {
   return (
     <main className="login-page">
       <section className="login-brand">
-        <div className="brand-mark brand-mark-large">Л</div>
-        <div><div className="eyebrow">ЛОТОС · ВНУТРЕННЯЯ СИСТЕМА</div><h1>Рабочие разговоры.<br />Всё в нужном месте.</h1><p>Общайтесь с командой и обсуждайте договоры с сохранением общей истории.</p></div>
-        <div className="login-feature"><span>01</span><div><strong>Единое пространство</strong><small>Общий чат сотрудников</small></div></div>
-        <div className="login-feature"><span>02</span><div><strong>Договор — свой чат</strong><small>Постоянная связь с карточкой B+</small></div></div>
+        <div className="login-brand-lockup"><Brand large /></div>
+        <VolcanoIcon className="login-landscape" />
+        <div className="login-copy"><div className="eyebrow">ЛОТОС ГРУПП · ВНУТРЕННЯЯ СИСТЕМА</div><h1>Работа движется.<br />Команда — на связи.</h1><p>Общий чат, обсуждения договоров и закрытые переписки — в одном надёжном пространстве.</p></div>
+        <div className="login-features"><span>Единая история</span><span>Живые обсуждения</span><span>Контроль доступа</span></div>
       </section>
       <section className="login-form-wrap">
         <form className="login-form" onSubmit={submit}>
-          <div className="mobile-login-logo"><div className="brand-mark">Л</div><strong>Лотос</strong></div>
+          <div className="mobile-login-logo"><Brand /></div>
           <div className="eyebrow">ДОБРО ПОЖАЛОВАТЬ</div>
-          <h2>Войти в чат</h2>
-          <p>Используйте учётную запись корпоративного чата.</p>
+          <h2>С возвращением</h2>
+          <p>Войдите в корпоративный мессенджер с помощью своей учётной записи.</p>
           <label>Логин<input autoComplete="username" autoFocus value={loginValue} onChange={(e) => setLoginValue(e.target.value)} placeholder="Введите логин" required /></label>
           <label>Пароль<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Введите пароль" required /></label>
           {error && <div className="alert alert-error" role="alert">{error}</div>}

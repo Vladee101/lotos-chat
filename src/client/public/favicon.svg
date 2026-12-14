@@ -1,4 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <rect width="64" height="64" rx="14" fill="#1e5149"/>
-  <text x="32" y="45" fill="#ffffff" font-family="Georgia, 'Times New Roman', serif" font-size="42" text-anchor="middle">Л</text>
+  <path d="M10 47 24 17Q27 11 30 17L39 34Q42 39 45 34L49 27Q52 22 55 27L60 47Z" fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

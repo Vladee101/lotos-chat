@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth';
 import ChangePassword from './ChangePassword';
+import Brand from './Brand';
 
 export default function Shell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
@@ -15,7 +16,7 @@ export default function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="shell">
       <header className="topbar">
-        <Link to="/" className="brand"><div className="brand-mark">Л</div><div><strong>Лотос</strong><span>Корпоративный чат</span></div></Link>
+        <Link to="/" className="brand"><Brand /></Link>
         <nav className="main-nav"><NavLink to="/">Чаты</NavLink>{user?.role === 'admin' && <NavLink to="/admin">Администрирование</NavLink>}</nav>
         <div className="profile-wrap">
           <button className="profile-button" onClick={() => setMenuOpen(!menuOpen)} aria-expanded={menuOpen}><span className="avatar">{user?.display_name?.slice(0, 1).toUpperCase()}</span><span className="profile-name">{user?.display_name}</span><span className="chevron">⌄</span></button>

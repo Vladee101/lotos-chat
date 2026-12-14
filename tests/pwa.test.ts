@@ -16,8 +16,8 @@ test('PWA manifest содержит установочные параметры 
     display: string;
     icons: Array<{ src: string; sizes: string; type: string; purpose: string }>;
   };
-  assert.equal(manifest.name, 'Лотос — корпоративный чат');
-  assert.equal(manifest.short_name, 'Лотос');
+  assert.equal(manifest.name, 'КамЧАТка — корпоративный мессенджер компании Лотос Групп');
+  assert.equal(manifest.short_name, 'КамЧАТка');
   assert.equal(manifest.id, '/');
   assert.equal(manifest.start_url, '/');
   assert.equal(manifest.scope, '/');
@@ -34,6 +34,24 @@ test('PWA manifest содержит установочные параметры 
     assert.equal(bytes.readUInt32BE(16), expectedSize);
     assert.equal(bytes.readUInt32BE(20), expectedSize);
   }
+});
+
+test('бренд КамЧАТка используется в интерфейсе, метаданных и на офлайн-странице', async () => {
+  const brand = await readFile(path.resolve('src/client/components/Brand.tsx'), 'utf8');
+  const shell = await readFile(path.resolve('src/client/components/Shell.tsx'), 'utf8');
+  const login = await readFile(path.resolve('src/client/components/LoginPage.tsx'), 'utf8');
+  const html = await readFile(path.resolve('src/client/index.html'), 'utf8');
+  const offline = await readFile(path.join(publicDir, 'offline.html'), 'utf8');
+  const favicon = await readFile(path.join(publicDir, 'favicon.svg'), 'utf8');
+  assert.match(brand, /Кам<span className="brand-accent">ЧАТ<\/span>ка/);
+  assert.match(brand, /корпоративный мессенджер компании Лотос Групп/);
+  assert.match(brand, /<VolcanoIcon \/>/);
+  assert.match(shell, /<Brand \/>/);
+  assert.match(login, /<Brand large \/>/);
+  assert.match(html, /<title>КамЧАТка · Корпоративный мессенджер<\/title>/);
+  assert.match(html, /apple-mobile-web-app-title" content="КамЧАТка/);
+  assert.match(offline, /Нет соединения · КамЧАТка/);
+  assert.match(favicon, /<path[^>]+stroke="#ffffff"/);
 });
 
 test('HTML подключает manifest, а production-клиент регистрирует service worker', async () => {
