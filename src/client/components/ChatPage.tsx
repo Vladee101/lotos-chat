@@ -5,6 +5,7 @@ import { api, formatTime, openContract, type Conversation, type Contract, type M
 import { playMessageNotification } from '../notificationSound';
 import ContractSearch from './ContractSearch';
 import EmployeePicker from './EmployeePicker';
+import MessageSearch from './MessageSearch';
 import Modal from './Modal';
 import Shell from './Shell';
 
@@ -17,6 +18,13 @@ function mergeMessages(current: Message[], incoming: Message[]): Message[] {
 function messagePreview(message: Message): string {
   if (message.deleted_at) return 'Сообщение удалено';
   return message.body || (message.entity ? 'Карточка договора' : '');
+}
+
+interface HistoryResponse {
+  messages: Message[];
+  has_more: boolean;
+  next_before: string | null;
+  has_newer?: boolean;
 }
 
 export default function ChatPage() {
@@ -40,7 +48,11 @@ export default function ChatPage() {
   const [deleteTarget, setDeleteTarget] = useState<Message | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [contractSearchOpen, setContractSearchOpen] = useState(false);
+  const [messageSearchOpen, setMessageSearchOpen] = useState(false);
+  const [messageTarget, setMessageTarget] = useState<{ conversationId: string; messageId: string } | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [hasNewer, setHasNewer] = useState(false);
   const [newMessages, setNewMessages] = useState(false);
   const [mobileList, setMobileList] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -50,6 +62,7 @@ export default function ChatPage() {
   const selectedRef = useRef(selectedId);
   const currentRef = useRef(current);
   const messagesRef = useRef(messages);
+  const messageTargetRef = useRef(messageTarget);
   const seenMessageIdsRef = useRef(new Set<string>());
   const readMessagesRef = useRef(new Map<string, string>());
   const syncRef = useRef<() => Promise<void>>(async () => {});
@@ -59,6 +72,7 @@ export default function ChatPage() {
   useEffect(() => { selectedRef.current = selectedId; }, [selectedId]);
   useEffect(() => { currentRef.current = current; }, [current]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
+  useEffect(() => { messageTargetRef.current = messageTarget; }, [messageTarget]);
 
   const scrollBottom = useCallback(() => {
     requestAnimationFrame(() => {
@@ -95,11 +109,12 @@ export default function ChatPage() {
     const isNew = !seenMessageIdsRef.current.has(message.id);
     const isOwn = message.author.id === user?.id;
     const isSelected = message.conversation_id === selectedRef.current;
+    const viewingTarget = isSelected && Boolean(messageTargetRef.current);
     seenMessageIdsRef.current.add(message.id);
     if (isNew && !isOwn) playMessageNotification();
     const element = isSelected ? scrollRef.current : null;
     const nearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 100;
-    const shouldMarkRead = isNew && isSelected && nearBottom && document.visibilityState === 'visible';
+    const shouldMarkRead = isNew && isSelected && !viewingTarget && nearBottom && document.visibilityState === 'visible';
     setConversations((items) => items.map((item) => item.id === message.conversation_id ? {
       ...item,
       last_activity_at: message.created_at,
@@ -115,6 +130,7 @@ export default function ChatPage() {
     } : item));
     if (shouldMarkRead) markRead(message.conversation_id, message.id);
     if (!isSelected) return;
+    if (viewingTarget) { setNewMessages(true); return; }
     setMessages((items) => mergeMessages(items, [message]));
     if (nearBottom) scrollBottom(); else setNewMessages(true);
   }, [markRead, scrollBottom, user?.id]);
@@ -140,6 +156,7 @@ export default function ChatPage() {
       setCurrent((value) => value ? { ...value, ...conversation } : value);
     }
     if (pruned.has(readMessagesRef.current.get(conversation.id) ?? '')) readMessagesRef.current.delete(conversation.id);
+    if (pruned.has(messageTargetRef.current?.messageId ?? '')) setMessageTarget(null);
     setEditingId((value) => value && pruned.has(value) ? null : value);
     setDeleteTarget((value) => value && pruned.has(value.id) ? null : value);
   }, []);
@@ -147,9 +164,11 @@ export default function ChatPage() {
   useEffect(() => {
     let cancelled = false;
     if (params.conversationId) {
+      setMessageTarget((target) => target && target.conversationId !== params.conversationId ? null : target);
       setSelectedId(params.conversationId);
       return;
     }
+    setMessageTarget(null);
     setLoading(true);
     api<{ conversation: Conversation }>('/conversations/general')
       .then((result) => { if (!cancelled) setSelectedId(result.conversation.id); })
@@ -166,6 +185,11 @@ export default function ChatPage() {
   useEffect(() => {
     if (!selectedId) return;
     let cancelled = false;
+    if (messageTarget && messageTarget.conversationId !== selectedId) return;
+    const target = messageTarget;
+    const historyPath = target
+      ? `/conversations/${selectedId}/messages?around=${encodeURIComponent(target.messageId)}&limit=50`
+      : `/conversations/${selectedId}/messages?limit=50`;
     setLoading(true);
     setError('');
     setMessages([]);
@@ -173,10 +197,12 @@ export default function ChatPage() {
     setEditingId(null);
     setDeleteTarget(null);
     setNewMessages(false);
+    setHasNewer(false);
+    setHighlightedMessageId(null);
     setParticipants([]);
     Promise.all([
       api<{ conversation: Conversation }>(`/conversations/${selectedId}`),
-      api<{ messages: Message[]; has_more: boolean; next_before: string | null }>(`/conversations/${selectedId}/messages?limit=50`),
+      api<HistoryResponse>(historyPath),
     ]).then(([conversationResult, history]) => {
       if (cancelled) return;
       for (const message of history.messages) seenMessageIdsRef.current.add(message.id);
@@ -184,14 +210,20 @@ export default function ChatPage() {
       setMessages(history.messages);
       setHasMore(history.has_more);
       setNextBefore(history.next_before);
-      scrollBottom();
+      setHasNewer(Boolean(history.has_newer));
+      if (target) {
+        setHighlightedMessageId(target.messageId);
+        requestAnimationFrame(() => document.getElementById(`message-${target.messageId}`)?.scrollIntoView({ block: 'center' }));
+      } else {
+        scrollBottom();
+      }
       const latest = history.messages[history.messages.length - 1];
-      if (latest) markRead(selectedId, latest.id);
+      if (latest && !history.has_newer) markRead(selectedId, latest.id);
       if (conversationResult.conversation.type === 'closed') loadParticipants(selectedId);
     }).catch((reason) => { if (!cancelled) setError(reason.message); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [selectedId, scrollBottom, markRead, loadParticipants]);
+  }, [selectedId, messageTarget, scrollBottom, markRead, loadParticipants]);
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -206,28 +238,33 @@ export default function ChatPage() {
   const syncCurrent = useCallback(async () => {
     const id = selectedRef.current;
     if (!id) return;
+    const target = messageTargetRef.current?.conversationId === id ? messageTargetRef.current : null;
+    const historyPath = target
+      ? `/conversations/${id}/messages?around=${encodeURIComponent(target.messageId)}&limit=50`
+      : `/conversations/${id}/messages?limit=50`;
     const hadHistory = messagesRef.current.some((message) => message.conversation_id === id);
     const [conversationResult, history] = await Promise.all([
       api<{ conversation: Conversation }>(`/conversations/${id}`),
-      api<{ messages: Message[]; has_more: boolean; next_before: string | null }>(`/conversations/${id}/messages?limit=50`),
+      api<HistoryResponse>(historyPath),
     ]);
     if (selectedRef.current !== id) return;
     for (const message of history.messages) {
-      if (hadHistory && !seenMessageIdsRef.current.has(message.id)) receiveMessage(message);
+      if (!target && hadHistory && !seenMessageIdsRef.current.has(message.id)) receiveMessage(message);
       seenMessageIdsRef.current.add(message.id);
     }
     setCurrent(conversationResult.conversation);
     setConversations((items) => items.map((item) => item.id === id ? { ...item, ...conversationResult.conversation } : item));
-    const replaceHistory = conversationResult.conversation.type === 'general';
+    const replaceHistory = Boolean(target) || conversationResult.conversation.type === 'general';
     setMessages((items) => replaceHistory ? history.messages : mergeMessages(items, history.messages));
     if (!hadHistory || replaceHistory) {
       setHasMore(history.has_more);
       setNextBefore(history.next_before);
     }
+    setHasNewer(Boolean(history.has_newer));
     const element = scrollRef.current;
     const nearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 100;
     const latest = history.messages[history.messages.length - 1];
-    if (latest && nearBottom && document.visibilityState === 'visible') markRead(id, latest.id);
+    if (latest && !history.has_newer && nearBottom && document.visibilityState === 'visible') markRead(id, latest.id);
   }, [markRead, receiveMessage]);
   useEffect(() => { syncRef.current = syncCurrent; }, [syncCurrent]);
 
@@ -306,7 +343,7 @@ export default function ChatPage() {
       receiveMessage(result.message);
       pendingRef.current = null;
       setComposer('');
-      scrollBottom();
+      if (messageTargetRef.current) setMessageTarget(null); else scrollBottom();
     } catch (reason) {
       setError(reason instanceof Error ? `${reason.message}. Текст сохранён — можно повторить отправку.` : 'Не удалось подтвердить отправку. Повторите попытку');
       throw reason;
@@ -406,6 +443,21 @@ export default function ChatPage() {
     } finally { setPickerBusyId(null); }
   }
 
+  function openMessageResult(message: Message) {
+    setMessageTarget({ conversationId: message.conversation_id, messageId: message.id });
+    setMessageSearchOpen(false);
+  }
+
+  function showLatest() {
+    if (messageTargetRef.current) {
+      setMessageTarget(null);
+    } else {
+      scrollBottom();
+      markLatestRead();
+    }
+    setNewMessages(false);
+  }
+
   async function openExternal(id: string) {
     try { await openContract(id); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось открыть договор'); }
   }
@@ -417,7 +469,7 @@ export default function ChatPage() {
     const oldTop = element?.scrollTop ?? 0;
     setLoadingMore(true);
     try {
-      const result = await api<{ messages: Message[]; has_more: boolean; next_before: string | null }>(`/conversations/${selectedId}/messages?before=${encodeURIComponent(nextBefore)}&limit=50`);
+      const result = await api<HistoryResponse>(`/conversations/${selectedId}/messages?before=${encodeURIComponent(nextBefore)}&limit=50`);
       setMessages((items) => mergeMessages(result.messages, items));
       setHasMore(result.has_more);
       setNextBefore(result.next_before);
@@ -447,7 +499,7 @@ export default function ChatPage() {
         <div className="sidebar-heading"><div><span className="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>Чаты</h1></div><button className="icon-button mobile-close" onClick={() => setMobileList(false)}>×</button></div>
         <div className="sidebar-actions">
           <button className="button button-primary" onClick={() => setPickerOpen(true)}><span className="plus">+</span> Новый чат</button>
-          <button className="button button-secondary" onClick={() => setSearchOpen(true)}>Найти договор</button>
+          <button className="button button-secondary" onClick={() => setContractSearchOpen(true)}>Найти договор</button>
         </div>
         <div className="conversation-list">
           {conversations.length === 0 && <div className="sidebar-skeleton"><span /><span /><span /></div>}
@@ -465,6 +517,7 @@ export default function ChatPage() {
           <button className="button button-secondary mobile-chats" onClick={() => setMobileList(true)}>Чаты</button>
           <div className="chat-header-icon">{displayCurrent?.type === 'contract' ? 'Д' : displayCurrent?.type === 'closed' ? 'З' : 'Л'}</div>
           <div className="chat-header-copy"><h2>{displayCurrent?.title ?? 'Загрузка чата…'}</h2><p>{displayCurrent?.type === 'contract' ? displayCurrent.contract?.client_name : displayCurrent?.type === 'closed' ? closedSubtitle : 'Единый чат всех сотрудников'}</p></div>
+          {displayCurrent && <button className="button button-secondary" onClick={() => setMessageSearchOpen(true)}>Поиск</button>}
           {displayCurrent?.type === 'closed' && displayCurrent.is_participant && !displayCurrent.archived_at && <button className="button button-secondary" onClick={() => setInviteOpen(true)}>Пригласить</button>}
           {displayCurrent?.contract && <button className="button button-secondary" onClick={() => openExternal(displayCurrent.contract!.external_id)}>Открыть договор ↗</button>}
         </header>
@@ -477,7 +530,7 @@ export default function ChatPage() {
           {messages.map((message) => {
             const own = message.author.id === user?.id;
             const editing = editingId === message.id;
-            return <article className={`message ${own ? 'own' : ''} ${message.deleted_at ? 'deleted' : ''}`} key={message.id}>
+            return <article id={`message-${message.id}`} className={`message ${own ? 'own' : ''} ${message.deleted_at ? 'deleted' : ''} ${highlightedMessageId === message.id ? 'search-target' : ''}`} key={message.id}>
               <div className="message-avatar">{message.author.display_name.slice(0, 1).toUpperCase()}</div>
               <div className="message-content">
                 <div className="message-meta">
@@ -506,7 +559,8 @@ export default function ChatPage() {
               </div>
             </article>;
           })}
-          {newMessages && <button className="new-messages" onClick={() => { scrollBottom(); markLatestRead(); }}>Новые сообщения ↓</button>}
+          {hasNewer && <button className="load-more" onClick={showLatest}>К последним сообщениям ↓</button>}
+          {newMessages && <button className="new-messages" onClick={showLatest}>Новые сообщения ↓</button>}
         </div>
 
         <footer className="composer-wrap">
@@ -524,7 +578,8 @@ export default function ChatPage() {
         </div>
       </div>
     </Modal>}
-    {searchOpen && <ContractSearch allowCard={displayCurrent?.type === 'general'} onClose={() => setSearchOpen(false)} onOpenChat={openChat} onSendCard={async (contract) => { await sendMessage('', { external_id: contract.id }); }} />}
+    {messageSearchOpen && displayCurrent && <MessageSearch conversationId={displayCurrent.id} conversationTitle={displayCurrent.title} onClose={() => setMessageSearchOpen(false)} onSelect={openMessageResult} />}
+    {contractSearchOpen && <ContractSearch allowCard={displayCurrent?.type === 'general'} onClose={() => setContractSearchOpen(false)} onOpenChat={openChat} onSendCard={async (contract) => { await sendMessage('', { external_id: contract.id }); }} />}
     {pickerOpen && <EmployeePicker title="Новый закрытый чат" actionLabel="Создать чат" busyLabel="Создаём…" allowTitle busy={pickerBusyId} excludeUserIds={user ? [user.id] : []} onClose={() => setPickerOpen(false)} onPick={createClosedChat} />}
     {inviteOpen && <EmployeePicker title="Пригласить в закрытый чат" actionLabel="Пригласить" busyLabel="Приглашаем…" busy={pickerBusyId} excludeUserIds={participants.map((item) => item.user_id)} onClose={() => setInviteOpen(false)} onPick={(employee) => inviteEmployee(employee)} />}
   </Shell>;

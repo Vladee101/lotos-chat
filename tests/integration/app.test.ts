@@ -409,6 +409,96 @@ test('пагинация истории не дублирует и не проп
   assert.equal(pages, Math.ceil(ids.size / 20));
 });
 
+test('поиск внутри чата учитывает слова, регистр, пагинацию, удаления и права доступа', async () => {
+  const first = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-Csrf-Token', employeeCsrf)
+    .send({ body: 'Отчёт по договору: ключевой Лотос', client_message_id: 'message-search-first-1' });
+  const second = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-Csrf-Token', employeeCsrf)
+    .send({ body: 'Отчёт по продаже', client_message_id: 'message-search-second-1' });
+  const removed = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-Csrf-Token', employeeCsrf)
+    .send({ body: 'Отчёт со словом Лотос для удаления', client_message_id: 'message-search-deleted-1' });
+  const percent = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-Csrf-Token', employeeCsrf)
+    .send({ body: 'Скидка 100% согласована', client_message_id: 'message-search-percent-1' });
+  assert.equal(first.status, 201);
+  assert.equal(second.status, 201);
+  assert.equal(removed.status, 201);
+  assert.equal(percent.status, 201);
+  assert.equal((await employeeAgent.delete(`/api/v1/conversations/${generalId}/messages/${removed.body.message.id}`)
+    .set('X-Csrf-Token', employeeCsrf)).status, 200);
+
+  assert.equal((await request(server).get(`/api/v1/conversations/${generalId}/messages/search`).query({ q: 'Отчёт' })).status, 401);
+  assert.equal((await employeeAgent.get(`/api/v1/conversations/${generalId}/messages/search`)).status, 422);
+  assert.equal((await employeeAgent.get(`/api/v1/conversations/${generalId}/messages/search`).query({ q: 'x'.repeat(201) })).status, 422);
+  assert.equal((await employeeAgent.get(`/api/v1/conversations/${generalId}/messages/search`).query({ q: 'Отчёт', limit: 0 })).status, 422);
+
+  const multipleWords = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages/search`)
+    .query({ q: 'отчёт ЛОТОС' });
+  assert.equal(multipleWords.status, 200);
+  assert.deepEqual(multipleWords.body.messages.map((message: { id: string }) => message.id), [first.body.message.id]);
+
+  const firstPage = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages/search`)
+    .query({ q: 'ОТЧЁТ', limit: 1 });
+  assert.equal(firstPage.status, 200);
+  assert.deepEqual(firstPage.body.messages.map((message: { id: string }) => message.id), [second.body.message.id]);
+  assert.equal(firstPage.body.has_more, true);
+  const secondPage = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages/search`)
+    .query({ q: 'ОТЧЁТ', limit: 1, before: firstPage.body.next_before });
+  assert.equal(secondPage.status, 200);
+  assert.deepEqual(secondPage.body.messages.map((message: { id: string }) => message.id), [first.body.message.id]);
+  assert.equal(secondPage.body.has_more, false);
+
+  const literal = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages/search`).query({ q: '%' });
+  assert.deepEqual(literal.body.messages.map((message: { id: string }) => message.id), [percent.body.message.id]);
+
+  const otherChat = await employeeAgent.post('/api/v1/integrations/bplus/contracts/1003/chat')
+    .set('X-Csrf-Token', employeeCsrf).send();
+  assert.equal(otherChat.status, 200);
+  const otherMessage = await employeeAgent.post(`/api/v1/conversations/${otherChat.body.conversation_id}/messages`)
+    .set('X-Csrf-Token', employeeCsrf)
+    .send({ body: 'Лотос в другом чате', client_message_id: 'message-search-other-chat-1' });
+  const onlyCurrent = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages/search`).query({ q: 'Лотос' });
+  assert.deepEqual(onlyCurrent.body.messages.map((message: { id: string }) => message.id), [first.body.message.id]);
+
+  const around = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`)
+    .query({ around: first.body.message.id, limit: 5 });
+  assert.equal(around.status, 200);
+  assert.equal(around.body.messages.length, 5);
+  const aroundIds = around.body.messages.map((message: { id: string }) => message.id);
+  assert.equal(new Set(aroundIds).size, aroundIds.length);
+  assert.equal(aroundIds.filter((id: string) => id === first.body.message.id).length, 1);
+  assert.equal(around.body.has_more, true);
+  assert.equal(around.body.has_newer, true);
+  assert.equal((await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`)
+    .query({ around: first.body.message.id, before: around.body.next_before })).status, 422);
+  assert.equal((await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`)
+    .query({ around: 'invalid' })).status, 422);
+  assert.equal((await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`)
+    .query({ around: otherMessage.body.message.id })).status, 404);
+
+  const closed = await employeeAgent.post('/api/v1/conversations')
+    .set('X-Csrf-Token', employeeCsrf).send({ participant_id: colleagueId, title: 'Поиск в закрытом чате' });
+  const closedMessage = await employeeAgent.post(`/api/v1/conversations/${closed.body.conversation.id}/messages`)
+    .set('X-Csrf-Token', employeeCsrf)
+    .send({ body: 'Кодовое слово Фиалка', client_message_id: 'message-search-closed-1' });
+  const adminClosed = await adminAgent.get(`/api/v1/conversations/${closed.body.conversation.id}/messages/search`)
+    .query({ q: 'фиалка' });
+  assert.equal(adminClosed.status, 200);
+  assert.deepEqual(adminClosed.body.messages.map((message: { id: string }) => message.id), [closedMessage.body.message.id]);
+  assert.equal((await adminAgent.get(`/api/v1/conversations/${closed.body.conversation.id}/messages`)
+    .query({ around: closedMessage.body.message.id })).status, 200);
+
+  const outsiderSession = await createSession(passwordUserId);
+  const outsiderAgent = request.agent(server);
+  outsiderAgent.set('Cookie', `lotos_session=${outsiderSession.token}`);
+  assert.equal((await outsiderAgent.get(`/api/v1/conversations/${closed.body.conversation.id}/messages/search`)
+    .query({ q: 'Фиалка' })).status, 404);
+  assert.equal((await outsiderAgent.get(`/api/v1/conversations/${closed.body.conversation.id}/messages`)
+    .query({ around: closedMessage.body.message.id })).status, 404);
+});
+
 test('общий чат хранит последние 500 сообщений, а чат договора сохраняет полную историю', async () => {
   await pool.query('DELETE FROM messages WHERE conversation_id = $1', [generalId]);
   const seeded = await pool.query<{ id: string; body: string }>(

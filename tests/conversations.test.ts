@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { messageCursor, serializeConversation, serializeMessage } from '../src/server/conversations.js';
+import { messageCursor, messageSearchTerms, serializeConversation, serializeMessage } from '../src/server/conversations.js';
 
 test('serializeConversation сохраняет снимок договора и последнее сообщение', () => {
   const createdAt = new Date('2026-12-05T10:00:00.000Z');
@@ -89,4 +89,11 @@ test('serializeMessage скрывает содержимое удалённог�
   assert.equal(result.body, '');
   assert.equal(result.deleted_at, deletedAt.toISOString());
   assert.equal(result.entity, null);
+});
+
+test('поиск сообщений разбивает запрос на слова и валидирует длину', () => {
+  assert.deepEqual(messageSearchTerms('  Первый   второй\nтретий  '), ['Первый', 'второй', 'третий']);
+  assert.throws(() => messageSearchTerms('   '), /Некорректное поле q/);
+  assert.throws(() => messageSearchTerms('x'.repeat(201)), /Некорректное поле q/);
+  assert.throws(() => messageSearchTerms(undefined), /Поле q обязательно/);
 });

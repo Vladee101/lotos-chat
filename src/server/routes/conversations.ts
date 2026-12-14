@@ -12,6 +12,7 @@ import {
   listConversations,
   listParticipants,
   markConversationRead,
+  searchMessages,
   serializeConversation,
 } from '../conversations.js';
 import { asyncRoute } from '../http.js';
@@ -56,9 +57,14 @@ conversationsRouter.post('/:id/participants', asyncRoute(async (req, res) => {
   res.status(201).json(result);
 }));
 
+conversationsRouter.get('/:id/messages/search', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'conversation_id');
+  res.json(await searchMessages(req.user!, id, req.query.q, req.query.before, pageLimit(req.query.limit)));
+}));
+
 conversationsRouter.get('/:id/messages', asyncRoute(async (req, res) => {
   const id = uuid(req.params.id, 'conversation_id');
-  res.json(await getHistory(req.user!, id, req.query.before, req.query.after, pageLimit(req.query.limit)));
+  res.json(await getHistory(req.user!, id, req.query.before, req.query.after, pageLimit(req.query.limit), req.query.around));
 }));
 
 conversationsRouter.post('/:id/read', asyncRoute(async (req, res) => {

@@ -224,6 +224,15 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .contract-result-main small { color: var(--muted); font-size: 10px; line-height: 1.5; }
 .contract-result-actions { display: flex; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
 .contract-result-actions .button { font-size: 11px; padding: 8px 11px; }
+.message-search-result { width: 100%; display: grid; gap: 8px; border: 0; border-top: 1px solid var(--line); background: transparent; padding: 16px 8px; text-align: left; color: var(--ink); }
+.message-search-result:first-child { border-top: 0; }
+.message-search-result:hover { background: #f5f8f5; }
+.message-search-meta { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.message-search-meta strong { font-size: 12px; }
+.message-search-meta time { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.message-search-text { color: #43544e; font-size: 13px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.message-search-open { color: var(--green); font-size: 11px; font-weight: 650; }
+.message.search-target .message-text { outline: 3px solid rgba(214, 128, 71, .35); border-color: var(--orange); }
 
 /* Administration */
 .admin-page { flex: 1; overflow: auto; padding: 35px max(25px, calc((100% - 1250px) / 2)); }

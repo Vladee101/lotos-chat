@@ -5,7 +5,7 @@ import { pool, withTransaction, type DbClient } from './db/index.js';
 import { errors } from './errors.js';
 import { broadcastConversation, broadcastUser } from './realtime.js';
 import type { AuthUser } from './types.js';
-import { optionalString, uuid } from './validators.js';
+import { optionalString, requiredString, uuid } from './validators.js';
 
 const GENERAL_MESSAGE_LIMIT = 500;
 
@@ -207,17 +207,93 @@ export function messageCursor(message: Record<string, unknown>): string {
   return `${message.created_at}|${message.id}`;
 }
 
+export function messageSearchTerms(value: unknown): string[] {
+  return requiredString(value, 'q', 200).split(/\s+/);
+}
+
+export async function searchMessages(
+  user: AuthUser,
+  conversationId: string,
+  queryValue: unknown,
+  beforeValue: unknown,
+  limit: number,
+): Promise<Record<string, unknown>> {
+  await getConversation(user, conversationId);
+  const terms = messageSearchTerms(queryValue);
+  const before = parseCursor(beforeValue);
+  const values: unknown[] = [conversationId, terms];
+  let cursorCondition = '';
+  if (before) {
+    values.push(before.createdAt, before.id);
+    cursorCondition = `AND (m.created_at, m.id) < ($${values.length - 1}::timestamptz, $${values.length}::uuid)`;
+  }
+  values.push(limit + 1);
+  const result = await pool.query(
+    `SELECT m.*, u.display_name AS author_name,
+            l.source, l.entity_type, l.external_entity_id, l.display_number, l.display_title
+     FROM messages m JOIN users u ON u.id = m.author_id
+     LEFT JOIN message_entity_links l ON l.message_id = m.id
+     WHERE m.conversation_id = $1 AND m.deleted_at IS NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM unnest($2::text[]) AS terms(term)
+         WHERE strpos(lower(m.body), lower(terms.term)) = 0
+       )
+       ${cursorCondition}
+     ORDER BY m.created_at DESC, m.id DESC
+     LIMIT $${values.length}`,
+    values,
+  );
+  const rows = result.rows.slice(0, limit);
+  const messages = rows.map(serializeMessage);
+  return {
+    messages,
+    has_more: result.rows.length > limit,
+    next_before: messages.length ? messageCursor(messages[messages.length - 1]) : null,
+  };
+}
+
 export async function getHistory(
   user: AuthUser,
   conversationId: string,
   beforeValue: unknown,
   afterValue: unknown,
   limit: number,
+  aroundValue?: unknown,
 ): Promise<Record<string, unknown>> {
   await getConversation(user, conversationId);
   const before = parseCursor(beforeValue);
   const after = parseCursor(afterValue);
+  const around = aroundValue === undefined || aroundValue === '' ? null : uuid(aroundValue, 'around');
   if (before && after) throw errors.validation('Используйте только один курсор');
+  if (around && (before || after)) throw errors.validation('around нельзя сочетать с другими курсорами');
+  if (around) {
+    if (limit < 3) throw errors.validation('Для around минимальный limit равен 3');
+    const target = await getMessageById(pool, around);
+    if (target.conversation_id !== conversationId) throw errors.notFound('MESSAGE_NOT_FOUND', 'Сообщение не найдено');
+    const preciseTimestamp = await pool.query<{ created_at: string }>(
+      `SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
+       FROM messages WHERE id = $1`,
+      [around],
+    );
+    if (!preciseTimestamp.rows[0]) throw errors.notFound('MESSAGE_NOT_FOUND', 'Сообщение не найдено');
+    const cursor = messageCursor({ ...target, created_at: preciseTimestamp.rows[0].created_at });
+    const olderLimit = Math.floor((limit - 1) / 2);
+    const newerLimit = limit - 1 - olderLimit;
+    const [older, newer] = await Promise.all([
+      getHistory(user, conversationId, cursor, undefined, olderLimit),
+      getHistory(user, conversationId, undefined, cursor, newerLimit),
+    ]);
+    const olderMessages = older.messages as Record<string, unknown>[];
+    const newerMessages = newer.messages as Record<string, unknown>[];
+    const messages = [...olderMessages, target, ...newerMessages];
+    return {
+      messages,
+      has_more: older.has_more,
+      next_before: older.next_before,
+      after_cursor: messageCursor(messages[messages.length - 1]),
+      has_newer: newer.has_more,
+    };
+  }
   const values: unknown[] = [conversationId];
   let condition = '';
   if (before) {
@@ -246,6 +322,7 @@ export async function getHistory(
     has_more: result.rows.length > limit,
     next_before: !after && messages.length ? messageCursor(messages[0]) : null,
     after_cursor: messages.length ? messageCursor(messages[messages.length - 1]) : null,
+    has_newer: Boolean(after && result.rows.length > limit),
   };
 }
 
