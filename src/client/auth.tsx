@@ -1,9 +1,11 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, setCsrfToken, type User } from './api';
+import { api, ApiError, setCsrfToken, type User } from './api';
 
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
+  startupError: boolean;
+  retrySession: () => void;
   login: (login: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -13,16 +15,38 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [startupError, setStartupError] = useState(false);
+  const [sessionAttempt, setSessionAttempt] = useState(0);
 
   useEffect(() => {
-    api<{ user: User; csrf_token: string }>('/auth/me')
+    const controller = new AbortController();
+    let active = true;
+    setLoading(true);
+    setStartupError(false);
+    const timeout = window.setTimeout(() => controller.abort(), 10_000);
+
+    api<{ user: User; csrf_token: string }>('/auth/me', { signal: controller.signal })
       .then((result) => {
+        if (!active) return;
         setUser(result.user);
         setCsrfToken(result.csrf_token);
       })
-      .catch(() => setUser(null))
-      .finally(() => setLoading(false));
-  }, []);
+      .catch((reason: unknown) => {
+        if (!active) return;
+        setUser(null);
+        setStartupError(!(reason instanceof ApiError && reason.status === 401));
+      })
+      .finally(() => {
+        window.clearTimeout(timeout);
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [sessionAttempt]);
 
   useEffect(() => {
     const unauthorized = () => setUser(null);
@@ -33,6 +57,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthContextValue>(() => ({
     user,
     loading,
+    startupError,
+    retrySession: () => setSessionAttempt((attempt) => attempt + 1),
     async login(login, password) {
       const result = await api<{ user: User; csrf_token: string }>('/auth/login', {
         method: 'POST',
@@ -47,7 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(null);
       }
     },
-  }), [user, loading]);
+  }), [user, loading, startupError]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

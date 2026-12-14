@@ -45,6 +45,18 @@ test('HTML подключает manifest, а production-клиент регис�
   assert.match(main, /navigator\.serviceWorker\.register\('\/sw\.js', \{ scope: '\/' \}\)/);
 });
 
+test('зависшая проверка сессии прерывается и предлагает повтор без перезагрузки', async () => {
+  const auth = await readFile(path.resolve('src/client/auth.tsx'), 'utf8');
+  const app = await readFile(path.resolve('src/client/App.tsx'), 'utf8');
+  assert.match(auth, /new AbortController\(\)/);
+  assert.match(auth, /setTimeout\(\(\) => controller\.abort\(\), 10_000\)/);
+  assert.match(auth, /api<\{ user: User; csrf_token: string \}>\('\/auth\/me', \{ signal: controller\.signal \}\)/);
+  assert.match(auth, /reason instanceof ApiError && reason\.status === 401/);
+  assert.match(auth, /setSessionAttempt\(\(attempt\) => attempt \+ 1\)/);
+  assert.match(app, /Не удалось проверить соединение/);
+  assert.match(app, /<button className="button button-primary" onClick=\{retrySession\}>Повторить<\/button>/);
+});
+
 type FetchEvent = {
   request: { method: string; url: string; mode: string };
   respondWith: (response: Promise<Response> | Response) => void;

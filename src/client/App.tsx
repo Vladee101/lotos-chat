@@ -15,7 +15,16 @@ function Protected({ children }: { children: ReactNode }) {
 }
 
 function RoutesView() {
-  const { user, loading } = useAuth();
+  const { user, loading, startupError, retrySession } = useAuth();
+  if (startupError) return (
+    <main className="app-loading">
+      <div className="error-boundary" role="alert">
+        <strong>Не удалось проверить соединение</strong>
+        <p>Проверьте подключение к интернету и попробуйте ещё раз.</p>
+        <button className="button button-primary" onClick={retrySession}>Повторить</button>
+      </div>
+    </main>
+  );
   return (
     <Routes>
       <Route path="/login" element={!loading && user ? <Navigate to="/" replace /> : <LoginPage />} />
