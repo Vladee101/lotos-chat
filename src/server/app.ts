@@ -72,7 +72,9 @@ export function createApp(): express.Express {
       index: false,
       maxAge: config.env === 'production' ? '1h' : 0,
       setHeaders: (res, filePath) => {
-        if (filePath.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache');
+        if (['index.html', 'sw.js', 'manifest.webmanifest', 'offline.html', 'offline.css'].includes(path.basename(filePath))) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
       },
     }));
     app.get('*', (_req, res) => {

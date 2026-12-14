@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+const publicDir = path.resolve('src/client/public');
+
+test('PWA manifest содержит установочные параметры и существующие PNG-иконки', async () => {
+  const manifest = JSON.parse(await readFile(path.join(publicDir, 'manifest.webmanifest'), 'utf8')) as {
+    name: string;
+    short_name: string;
+    id: string;
+    start_url: string;
+    scope: string;
+    display: string;
+    icons: Array<{ src: string; sizes: string; type: string; purpose: string }>;
+  };
+  assert.equal(manifest.name, 'Лотос — корпоративный чат');
+  assert.equal(manifest.short_name, 'Лотос');
+  assert.equal(manifest.id, '/');
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.scope, '/');
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(manifest.icons.some((icon) => icon.sizes === '192x192'));
+  assert.ok(manifest.icons.some((icon) => icon.sizes === '512x512' && icon.purpose === 'any'));
+  assert.ok(manifest.icons.some((icon) => icon.sizes === '512x512' && icon.purpose === 'maskable'));
+
+  for (const icon of manifest.icons) {
+    assert.equal(icon.type, 'image/png');
+    const bytes = await readFile(path.join(publicDir, icon.src));
+    assert.equal(bytes.subarray(1, 4).toString('ascii'), 'PNG');
+    const expectedSize = Number(icon.sizes.split('x')[0]);
+    assert.equal(bytes.readUInt32BE(16), expectedSize);
+    assert.equal(bytes.readUInt32BE(20), expectedSize);
+  }
+});
+
+test('HTML подключает manifest, а production-клиент регистрирует service worker', async () => {
+  const html = await readFile(path.resolve('src/client/index.html'), 'utf8');
+  const main = await readFile(path.resolve('src/client/main.tsx'), 'utf8');
+  assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest" \/>/);
+  assert.match(html, /<link rel="apple-touch-icon" href="\/icons\/icon-192\.png" \/>/);
+  assert.match(main, /import\.meta\.env\.PROD && 'serviceWorker' in navigator/);
+  assert.match(main, /navigator\.serviceWorker\.register\('\/sw\.js', \{ scope: '\/' \}\)/);
+});
+
+type FetchEvent = {
+  request: { method: string; url: string; mode: string };
+  respondWith: (response: Promise<Response> | Response) => void;
+};
+
+async function loadFetchHandler(fetchImpl: typeof fetch, matchImpl: (key: string) => Promise<Response | undefined>) {
+  const source = await readFile(path.join(publicDir, 'sw.js'), 'utf8');
+  const listeners = new Map<string, (event: unknown) => void>();
+  const self = {
+    location: new URL('https://lotos-group.online/'),
+    addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
+  };
+  runInNewContext(source, { self, URL, Response, fetch: fetchImpl, caches: { match: matchImpl } });
+  return listeners.get('fetch') as (event: FetchEvent) => void;
+}
+
+test('service worker не перехватывает API и возвращает офлайн-страницу при сбое навигации', async () => {
+  let apiFetchCalled = false;
+  const apiHandler = await loadFetchHandler(async () => {
+    apiFetchCalled = true;
+    return new Response('private');
+  }, async () => undefined);
+  let apiResponse: Promise<Response> | undefined;
+  apiHandler({
+    request: { method: 'GET', url: 'https://lotos-group.online/api/v1/auth/me', mode: 'same-origin' },
+    respondWith: (response) => { apiResponse = Promise.resolve(response); },
+  });
+  assert.equal(apiResponse, undefined);
+  assert.equal(apiFetchCalled, false);
+
+  const navigationHandler = await loadFetchHandler(
+    async () => { throw new Error('offline'); },
+    async (key) => {
+      assert.equal(key, '/offline.html');
+      return new Response('offline page');
+    },
+  );
+  let navigationResponse: Promise<Response> | undefined;
+  navigationHandler({
+    request: { method: 'GET', url: 'https://lotos-group.online/chats/test', mode: 'navigate' },
+    respondWith: (response) => { navigationResponse = Promise.resolve(response); },
+  });
+  assert.ok(navigationResponse);
+  const response = await navigationResponse;
+  assert.equal(await response.text(), 'offline page');
+});
