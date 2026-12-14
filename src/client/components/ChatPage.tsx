@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type UIEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../auth';
-import { api, formatTime, openContract, type Conversation, type Contract, type Message, type MessageMutation, type Participant, type User } from '../api';
+import { api, formatTime, openContract, type Conversation, type Contract, type Message, type MessageMention, type MessageMutation, type MessageReply, type Participant, type User } from '../api';
 import { playMessageNotification } from '../notificationSound';
 import ContractSearch from './ContractSearch';
 import EmployeePicker from './EmployeePicker';
+import MentionTextarea from './MentionTextarea';
 import MessageSearch from './MessageSearch';
 import Modal from './Modal';
 import Shell from './Shell';
@@ -18,6 +19,40 @@ function mergeMessages(current: Message[], incoming: Message[]): Message[] {
 function messagePreview(message: Message): string {
   if (message.deleted_at) return 'Сообщение удалено';
   return message.body || (message.entity ? 'Карточка договора' : '');
+}
+
+function replyPreview(reply: MessageReply): string {
+  if (reply.unavailable) return 'Исходное сообщение недоступно';
+  if (reply.deleted_at) return 'Сообщение удалено';
+  return reply.body || (reply.has_entity ? 'Карточка договора' : '');
+}
+
+function MessageBody({ message, userId }: { message: Message; userId?: string }) {
+  const mentions = message.mentions.filter((mention) => message.body.includes(`@${mention.display_name}`));
+  if (!mentions.length) return <div className="message-text">{message.body}</div>;
+  const byToken = new Map(mentions.map((mention) => [`@${mention.display_name}`, mention]));
+  const tokens = Array.from(byToken.keys()).sort((a, b) => b.length - a.length);
+  const escaped = tokens.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const parts = message.body.split(new RegExp(`(${escaped.join('|')})`, 'g'));
+  return <div className="message-text">{parts.map((part, index) => {
+    const mention = byToken.get(part);
+    return mention ? <span className={`mention ${mention.user_id === userId ? 'current-user' : ''}`} key={index}>{part}</span> : part;
+  })}</div>;
+}
+
+function updateReplyReferences(items: Message[], target: Message): Message[] {
+  return items.map((item) => item.reply_to?.id === target.id ? {
+    ...item,
+    reply_to: {
+      id: target.id,
+      body: target.deleted_at ? '' : target.body,
+      author: target.author,
+      created_at: target.created_at,
+      deleted_at: target.deleted_at,
+      has_entity: Boolean(target.entity),
+      unavailable: false,
+    },
+  } : item);
 }
 
 interface HistoryResponse {
@@ -41,9 +76,12 @@ export default function ChatPage() {
   const [nextBefore, setNextBefore] = useState<string | null>(null);
   const [connected, setConnected] = useState(true);
   const [composer, setComposer] = useState('');
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [composerMentions, setComposerMentions] = useState<MessageMention[]>([]);
   const [sending, setSending] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editBody, setEditBody] = useState('');
+  const [editMentions, setEditMentions] = useState<MessageMention[]>([]);
   const [savingEdit, setSavingEdit] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Message | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -67,12 +105,14 @@ export default function ChatPage() {
   const readMessagesRef = useRef(new Map<string, string>());
   const syncRef = useRef<() => Promise<void>>(async () => {});
   const scrollRef = useRef<HTMLDivElement>(null);
-  const pendingRef = useRef<{ body: string; entity?: unknown; id: string } | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const pendingRef = useRef<{ body: string; entity?: unknown; replyToId?: string; mentionUserIds: string[]; id: string } | null>(null);
 
   useEffect(() => { selectedRef.current = selectedId; }, [selectedId]);
   useEffect(() => { currentRef.current = current; }, [current]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { messageTargetRef.current = messageTarget; }, [messageTarget]);
+  useEffect(() => { setReplyTo(null); setComposerMentions([]); }, [selectedId]);
 
   const scrollBottom = useCallback(() => {
     requestAnimationFrame(() => {
@@ -84,7 +124,7 @@ export default function ChatPage() {
   const markRead = useCallback((conversationId: string, messageId: string) => {
     if (readMessagesRef.current.get(conversationId) === messageId) return;
     readMessagesRef.current.set(conversationId, messageId);
-    setConversations((items) => items.map((item) => item.id === conversationId ? { ...item, unread_count: 0 } : item));
+    setConversations((items) => items.map((item) => item.id === conversationId ? { ...item, unread_count: 0, has_unread_mention: false } : item));
     void api(`/conversations/${conversationId}/read`, {
       method: 'POST',
       body: JSON.stringify({ message_id: messageId }),
@@ -109,6 +149,7 @@ export default function ChatPage() {
     const isNew = !seenMessageIdsRef.current.has(message.id);
     const isOwn = message.author.id === user?.id;
     const isSelected = message.conversation_id === selectedRef.current;
+    const mentionsUser = Boolean(user && message.mentions.some((mention) => mention.user_id === user.id));
     const viewingTarget = isSelected && Boolean(messageTargetRef.current);
     seenMessageIdsRef.current.add(message.id);
     if (isNew && !isOwn) playMessageNotification();
@@ -127,6 +168,7 @@ export default function ChatPage() {
         deleted_at: message.deleted_at,
       },
       unread_count: shouldMarkRead ? 0 : (item.unread_count ?? 0) + (isNew && !isOwn ? 1 : 0),
+      has_unread_mention: shouldMarkRead ? false : Boolean(item.has_unread_mention || (isNew && !isOwn && mentionsUser)),
     } : item));
     if (shouldMarkRead) markRead(message.conversation_id, message.id);
     if (!isSelected) return;
@@ -138,8 +180,9 @@ export default function ChatPage() {
   const applyMessageMutation = useCallback(({ message, conversation }: MessageMutation) => {
     seenMessageIdsRef.current.add(message.id);
     if (message.conversation_id === selectedRef.current) {
-      setMessages((items) => items.some((item) => item.id === message.id) ? mergeMessages(items, [message]) : items);
+      setMessages((items) => updateReplyReferences(items.some((item) => item.id === message.id) ? mergeMessages(items, [message]) : items, message));
     }
+    setReplyTo((value) => value?.id === message.id ? message : value);
     setConversations((items) => items.map((item) => item.id === conversation.id ? { ...item, ...conversation } : item));
     if (currentRef.current?.id === conversation.id) {
       setCurrent((value) => value ? { ...value, ...conversation } : value);
@@ -150,13 +193,17 @@ export default function ChatPage() {
 
   const applyMessagesPruned = useCallback((conversation: Conversation, messageIds: string[]) => {
     const pruned = new Set(messageIds);
-    setMessages((items) => items.filter((item) => !pruned.has(item.id)));
+    setMessages((items) => items.filter((item) => !pruned.has(item.id)).map((item) => item.reply_to && pruned.has(item.reply_to.id) ? {
+      ...item,
+      reply_to: { ...item.reply_to, body: '', author: null, created_at: null, deleted_at: null, has_entity: false, unavailable: true },
+    } : item));
     setConversations((items) => items.map((item) => item.id === conversation.id ? { ...item, ...conversation } : item));
     if (currentRef.current?.id === conversation.id) {
       setCurrent((value) => value ? { ...value, ...conversation } : value);
     }
     if (pruned.has(readMessagesRef.current.get(conversation.id) ?? '')) readMessagesRef.current.delete(conversation.id);
     if (pruned.has(messageTargetRef.current?.messageId ?? '')) setMessageTarget(null);
+    setReplyTo((value) => value && pruned.has(value.id) ? null : value);
     setEditingId((value) => value && pruned.has(value) ? null : value);
     setDeleteTarget((value) => value && pruned.has(value.id) ? null : value);
   }, []);
@@ -178,7 +225,7 @@ export default function ChatPage() {
 
   useEffect(() => {
     api<{ conversations: Conversation[] }>('/conversations')
-      .then((result) => setConversations(result.conversations.map((item) => readMessagesRef.current.has(item.id) ? { ...item, unread_count: 0 } : item)))
+      .then((result) => setConversations(result.conversations.map((item) => readMessagesRef.current.get(item.id) === item.last_message?.id ? { ...item, unread_count: 0, has_unread_mention: false } : item)))
       .catch((reason) => setError(reason.message));
   }, []);
 
@@ -253,7 +300,12 @@ export default function ChatPage() {
       seenMessageIdsRef.current.add(message.id);
     }
     setCurrent(conversationResult.conversation);
-    setConversations((items) => items.map((item) => item.id === id ? { ...item, ...conversationResult.conversation } : item));
+    const latestAlreadyRead = readMessagesRef.current.get(id) === conversationResult.conversation.last_message?.id;
+    setConversations((items) => items.map((item) => item.id === id ? {
+      ...item,
+      ...conversationResult.conversation,
+      ...(latestAlreadyRead ? { unread_count: 0, has_unread_mention: false } : {}),
+    } : item));
     const replaceHistory = Boolean(target) || conversationResult.conversation.type === 'general';
     setMessages((items) => replaceHistory ? history.messages : mergeMessages(items, history.messages));
     if (!hadHistory || replaceHistory) {
@@ -330,19 +382,24 @@ export default function ChatPage() {
   async function sendMessage(body: string, entity?: { external_id: string }): Promise<void> {
     const normalized = body.trim();
     const pending = pendingRef.current;
+    const replyToId = currentRef.current?.type === 'general' ? replyTo?.id : undefined;
+    const mentionUserIds = currentRef.current?.type === 'general' ? composerMentions.map((mention) => mention.user_id) : [];
     const sameEntity = JSON.stringify(pending?.entity) === JSON.stringify(entity);
-    const id = pending && pending.body === normalized && sameEntity ? pending.id : crypto.randomUUID();
-    pendingRef.current = { body: normalized, entity, id };
+    const sameMentions = JSON.stringify(pending?.mentionUserIds) === JSON.stringify(mentionUserIds);
+    const id = pending && pending.body === normalized && sameEntity && sameMentions && pending.replyToId === replyToId ? pending.id : crypto.randomUUID();
+    pendingRef.current = { body: normalized, entity, replyToId, mentionUserIds, id };
     setSending(true);
     setError('');
     try {
       const result = await api<{ message: Message }>(`/conversations/${selectedId}/messages`, {
         method: 'POST',
-        body: JSON.stringify({ body: normalized, client_message_id: id, entity }),
+        body: JSON.stringify({ body: normalized, client_message_id: id, entity, reply_to_message_id: replyToId, mention_user_ids: mentionUserIds }),
       });
       receiveMessage(result.message);
       pendingRef.current = null;
       setComposer('');
+      setReplyTo(null);
+      setComposerMentions([]);
       if (messageTargetRef.current) setMessageTarget(null); else scrollBottom();
     } catch (reason) {
       setError(reason instanceof Error ? `${reason.message}. Текст сохранён — можно повторить отправку.` : 'Не удалось подтвердить отправку. Повторите попытку');
@@ -356,9 +413,21 @@ export default function ChatPage() {
     try { await sendMessage(composer); } catch { /* Error and unsent text remain visible. */ }
   }
 
+  function startReply(message: Message) {
+    setReplyTo(message);
+    setError('');
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }
+
+  function openReply(reply: MessageReply) {
+    if (reply.unavailable) return;
+    setMessageTarget({ conversationId: selectedId, messageId: reply.id });
+  }
+
   function startEditing(message: Message) {
     setEditingId(message.id);
     setEditBody(message.body);
+    setEditMentions(message.mentions);
     setError('');
   }
 
@@ -366,6 +435,7 @@ export default function ChatPage() {
     if (savingEdit) return;
     setEditingId(null);
     setEditBody('');
+    setEditMentions([]);
   }
 
   async function saveEdit() {
@@ -381,7 +451,7 @@ export default function ChatPage() {
     try {
       const result = await api<MessageMutation>(`/conversations/${message.conversation_id}/messages/${message.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ body: editBody }),
+        body: JSON.stringify({ body: editBody, mention_user_ids: editMentions.map((mention) => mention.user_id) }),
       });
       applyMessageMutation(result);
       setEditingId((value) => value === message.id ? null : value);
@@ -505,7 +575,7 @@ export default function ChatPage() {
           {conversations.length === 0 && <div className="sidebar-skeleton"><span /><span /><span /></div>}
           {conversations.map((conversation) => <button key={conversation.id} className={`conversation-item ${conversation.id === selectedId ? 'active' : ''} ${conversation.unread_count > 0 ? 'unread' : ''}`} onClick={() => { navigate(`/chats/${conversation.id}`); setMobileList(false); }}>
             <span className={`conversation-icon ${conversation.type}`}>{conversation.type === 'general' ? 'Л' : conversation.type === 'closed' ? 'З' : 'Д'}</span>
-            <span className="conversation-copy"><span className="conversation-title"><strong>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? formatTime(conversation.last_message.created_at) : ''}</time>{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет'}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
+            <span className="conversation-copy"><span className="conversation-title"><strong>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? formatTime(conversation.last_message.created_at) : ''}</time>{conversation.has_unread_mention && <span className="mention-badge" aria-label="Есть непрочитанное упоминание">@</span>}{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет'}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
           </button>)}
         </div>
         <div className="sidebar-note">Договоры синхронизируются с B+ только по запросу.</div>
@@ -529,8 +599,9 @@ export default function ChatPage() {
           {!loading && hasMore && <button className="load-more" disabled={loadingMore} onClick={loadMore}>{loadingMore ? 'Загружаем…' : 'Загрузить более ранние сообщения'}</button>}
           {messages.map((message) => {
             const own = message.author.id === user?.id;
+            const mentioned = message.mentions.some((mention) => mention.user_id === user?.id);
             const editing = editingId === message.id;
-            return <article id={`message-${message.id}`} className={`message ${own ? 'own' : ''} ${message.deleted_at ? 'deleted' : ''} ${highlightedMessageId === message.id ? 'search-target' : ''}`} key={message.id}>
+            return <article id={`message-${message.id}`} className={`message ${own ? 'own' : ''} ${mentioned ? 'mentioned' : ''} ${message.deleted_at ? 'deleted' : ''} ${highlightedMessageId === message.id ? 'search-target' : ''}`} key={message.id}>
               <div className="message-avatar">{message.author.display_name.slice(0, 1).toUpperCase()}</div>
               <div className="message-content">
                 <div className="message-meta">
@@ -539,8 +610,12 @@ export default function ChatPage() {
                   {message.edited_at && !message.deleted_at && <span className="edited-label">изменено</span>}
                 </div>
                 {message.deleted_at ? <div className="message-text message-deleted">Сообщение удалено</div> : <>
+                  {message.reply_to && <button type="button" className={`reply-quote ${message.reply_to.unavailable ? 'unavailable' : ''}`} disabled={message.reply_to.unavailable} onClick={() => openReply(message.reply_to!)} aria-label="Перейти к исходному сообщению">
+                    <strong>{message.reply_to.author?.display_name ?? 'Исходное сообщение'}</strong>
+                    <span>{replyPreview(message.reply_to)}</span>
+                  </button>}
                   {editing ? <form className="message-edit" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}>
-                    <textarea value={editBody} onChange={(event) => setEditBody(event.target.value)} maxLength={4000} rows={3} autoFocus aria-label="Редактирование сообщения" onKeyDown={(event) => {
+                    <MentionTextarea enabled={displayCurrent?.type === 'general'} value={editBody} onChange={setEditBody} mentions={editMentions} onMentionsChange={setEditMentions} rows={3} autoFocus ariaLabel="Редактирование сообщения" onKeyDown={(event) => {
                       if (event.key === 'Escape') { event.preventDefault(); cancelEditing(); }
                       if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void saveEdit(); }
                     }} />
@@ -549,11 +624,12 @@ export default function ChatPage() {
                       <button type="button" className="button button-secondary button-small" disabled={savingEdit} onClick={cancelEditing}>Отмена</button>
                       <button className="button button-primary button-small" disabled={savingEdit || (!editBody.trim() && !message.entity)}>{savingEdit ? 'Сохраняем…' : 'Сохранить'}</button>
                     </div>
-                  </form> : message.body && <div className="message-text">{message.body}</div>}
+                  </form> : message.body && <MessageBody message={message} userId={user?.id} />}
                   {message.entity && <div className="contract-card"><div className="contract-card-top"><span className="contract-source">КАРТОЧКА B+</span><span>ID {message.entity.external_id}</span></div><strong>{message.entity.display_number || 'Договор'}</strong><p>{message.entity.display_title}</p><div className="contract-card-actions"><button className="button button-secondary" onClick={() => openExternal(message.entity!.external_id)}>Открыть договор ↗</button><button className="button button-primary" onClick={() => openChat({ id: message.entity!.external_id, number: message.entity!.display_number, clientName: message.entity!.display_title })}>Чат договора</button></div></div>}
-                  {own && !editing && canSend && <div className="message-actions">
-                    <button className="text-button" onClick={() => startEditing(message)}>Изменить</button>
-                    <button className="text-button danger" onClick={() => setDeleteTarget(message)}>Удалить</button>
+                  {(own || displayCurrent?.type === 'general') && !editing && canSend && <div className="message-actions">
+                    {displayCurrent?.type === 'general' && <button className="text-button" onClick={() => startReply(message)}>Ответить</button>}
+                    {own && <button className="text-button" onClick={() => startEditing(message)}>Изменить</button>}
+                    {own && <button className="text-button danger" onClick={() => setDeleteTarget(message)}>Удалить</button>}
                   </div>}
                 </>}
               </div>
@@ -564,7 +640,11 @@ export default function ChatPage() {
         </div>
 
         <footer className="composer-wrap">
-          {displayCurrent?.archived_at ? <div className="archived-notice">Чат переведён в архив. История доступна, отправка недоступна.</div> : displayCurrent?.type === 'closed' && !displayCurrent.is_participant ? <div className="readonly-notice">Закрытый чат: режим только чтения. Отправка станет доступна после приглашения.</div> : <form className="composer" onSubmit={submit}><textarea value={composer} onChange={(e) => setComposer(e.target.value)} placeholder="Напишите сообщение…" maxLength={4000} rows={1} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(e); } }} /><button className="send-button" disabled={sending || !composer.trim() || !selectedId} aria-label="Отправить сообщение">{sending ? <span className="loader loader-light" /> : '→'}</button></form>}
+          {replyTo && displayCurrent?.type === 'general' && canSend && <div className="reply-composer">
+            <div><strong>Ответ: {replyTo.author.display_name}</strong><span>{messagePreview(replyTo)}</span></div>
+            <button type="button" className="icon-button" onClick={() => setReplyTo(null)} aria-label="Отменить ответ">×</button>
+          </div>}
+          {displayCurrent?.archived_at ? <div className="archived-notice">Чат переведён в архив. История доступна, отправка недоступна.</div> : displayCurrent?.type === 'closed' && !displayCurrent.is_participant ? <div className="readonly-notice">Закрытый чат: режим только чтения. Отправка станет доступна после приглашения.</div> : <form className="composer" onSubmit={submit}><MentionTextarea enabled={displayCurrent?.type === 'general'} inputRef={composerRef} value={composer} onChange={setComposer} mentions={composerMentions} onMentionsChange={setComposerMentions} placeholder="Напишите сообщение…" ariaLabel="Текст сообщения" onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(e); } }} /><button className="send-button" disabled={sending || !composer.trim() || !selectedId} aria-label="Отправить сообщение">{sending ? <span className="loader loader-light" /> : '→'}</button></form>}
           <div className="composer-hint">{sending ? 'Отправляется…' : 'Enter — отправить · Shift + Enter — новая строка'}<span>{composer.length}/4000</span></div>
         </footer>
       </section>

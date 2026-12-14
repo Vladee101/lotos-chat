@@ -8,6 +8,23 @@ import type { AuthUser } from './types.js';
 import { optionalString, requiredString, uuid } from './validators.js';
 
 const GENERAL_MESSAGE_LIMIT = 500;
+const MAX_MENTIONS = 20;
+const MESSAGE_FROM = `FROM messages m
+  JOIN users u ON u.id = m.author_id
+  LEFT JOIN message_entity_links l ON l.message_id = m.id
+  LEFT JOIN messages reply ON reply.id = m.reply_to_message_id
+  LEFT JOIN users reply_author ON reply_author.id = reply.author_id`;
+const MESSAGE_COLUMNS = `m.*, u.display_name AS author_name,
+  l.source, l.entity_type, l.external_entity_id, l.display_number, l.display_title,
+  reply.id AS reply_to_existing_id, reply.body AS reply_to_body,
+  reply.created_at AS reply_to_created_at, reply.deleted_at AS reply_to_deleted_at,
+  reply.author_id AS reply_to_author_id, reply_author.display_name AS reply_to_author_name,
+  EXISTS(SELECT 1 FROM message_entity_links reply_link WHERE reply_link.message_id = reply.id) AS reply_to_has_entity,
+  COALESCE((
+    SELECT json_agg(json_build_object('user_id', mention.user_id, 'display_name', mention.display_name)
+                    ORDER BY mention.display_name, mention.user_id)
+    FROM message_mentions mention WHERE mention.message_id = m.id
+  ), '[]'::json) AS mentions`;
 
 function iso(value: unknown): string {
   return value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString();
@@ -24,6 +41,7 @@ export function serializeConversation(row: Record<string, unknown>): Record<stri
     archived_at: row.archived_at ? iso(row.archived_at) : null,
     last_activity_at: iso(row.last_activity_at),
     unread_count: Number(row.unread_count ?? 0),
+    has_unread_mention: Boolean(row.has_unread_mention),
     last_message: row.last_message_id ? {
       id: row.last_message_id,
       body: row.last_message_deleted_at ? '' : row.last_message_body,
@@ -52,6 +70,16 @@ export function serializeMessage(row: Record<string, unknown>): Record<string, u
     edited_at: row.edited_at ? iso(row.edited_at) : null,
     deleted_at: row.deleted_at ? iso(row.deleted_at) : null,
     author: { id: row.author_id, display_name: row.author_name },
+    reply_to: !deleted && row.reply_to_message_id ? {
+      id: row.reply_to_message_id,
+      body: row.reply_to_existing_id && !row.reply_to_deleted_at ? row.reply_to_body : '',
+      author: row.reply_to_author_id ? { id: row.reply_to_author_id, display_name: row.reply_to_author_name } : null,
+      created_at: row.reply_to_created_at ? iso(row.reply_to_created_at) : null,
+      deleted_at: row.reply_to_deleted_at ? iso(row.reply_to_deleted_at) : null,
+      has_entity: Boolean(row.reply_to_existing_id && row.reply_to_has_entity),
+      unavailable: !row.reply_to_existing_id,
+    } : null,
+    mentions: !deleted && Array.isArray(row.mentions) ? row.mentions : [],
     entity: !deleted && row.external_entity_id ? {
       source: row.source,
       type: row.entity_type,
@@ -87,7 +115,14 @@ function conversationColumns(userParameter: string): string {
        AND unread.deleted_at IS NULL
        AND (cr.last_read_message_id IS NULL
             OR (unread.created_at, unread.id) > (read_message.created_at, read_message.id))
-    ) AS unread_count`;
+    ) AS unread_count,
+    EXISTS(SELECT 1 FROM messages mentioned
+           JOIN message_mentions unread_mention ON unread_mention.message_id = mentioned.id
+           WHERE mentioned.conversation_id = c.id AND unread_mention.user_id = ${userParameter}
+             AND mentioned.author_id <> ${userParameter} AND mentioned.deleted_at IS NULL
+             AND (cr.last_read_message_id IS NULL
+                  OR (mentioned.created_at, mentioned.id) > (read_message.created_at, read_message.id))
+    ) AS has_unread_mention`;
 }
 
 async function authorizeConversation(db: DbClient, user: AuthUser, row: Record<string, unknown>): Promise<void> {
@@ -143,10 +178,7 @@ export async function listConversations(user: AuthUser, includeArchived = true):
 
 export async function getMessageById(db: DbClient, messageId: string): Promise<Record<string, unknown>> {
   const result = await db.query(
-    `SELECT m.*, u.display_name AS author_name,
-            l.source, l.entity_type, l.external_entity_id, l.display_number, l.display_title
-     FROM messages m JOIN users u ON u.id = m.author_id
-     LEFT JOIN message_entity_links l ON l.message_id = m.id
+    `SELECT ${MESSAGE_COLUMNS} ${MESSAGE_FROM}
      WHERE m.id = $1`,
     [messageId],
   );
@@ -229,10 +261,7 @@ export async function searchMessages(
   }
   values.push(limit + 1);
   const result = await pool.query(
-    `SELECT m.*, u.display_name AS author_name,
-            l.source, l.entity_type, l.external_entity_id, l.display_number, l.display_title
-     FROM messages m JOIN users u ON u.id = m.author_id
-     LEFT JOIN message_entity_links l ON l.message_id = m.id
+    `SELECT ${MESSAGE_COLUMNS} ${MESSAGE_FROM}
      WHERE m.conversation_id = $1 AND m.deleted_at IS NULL
        AND NOT EXISTS (
          SELECT 1 FROM unnest($2::text[]) AS terms(term)
@@ -306,10 +335,7 @@ export async function getHistory(
   }
   values.push(limit + 1);
   const result = await pool.query(
-    `SELECT m.*, u.display_name AS author_name,
-            l.source, l.entity_type, l.external_entity_id, l.display_number, l.display_title
-     FROM messages m JOIN users u ON u.id = m.author_id
-     LEFT JOIN message_entity_links l ON l.message_id = m.id
+    `SELECT ${MESSAGE_COLUMNS} ${MESSAGE_FROM}
      WHERE m.conversation_id = $1 ${condition}
      ORDER BY m.created_at ${after ? 'ASC' : 'DESC'}, m.id ${after ? 'ASC' : 'DESC'}
      LIMIT $${values.length}`,
@@ -330,6 +356,50 @@ interface MessageInput {
   body: unknown;
   clientMessageId: unknown;
   entity?: { externalId: unknown };
+  replyToMessageId?: unknown;
+  mentionUserIds?: unknown;
+}
+
+export function messageMentionIds(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > MAX_MENTIONS) {
+    throw errors.validation(`Укажите не более ${MAX_MENTIONS} упоминаний`);
+  }
+  return Array.from(new Set(value.map((id) => uuid(id, 'mention_user_id'))));
+}
+
+interface ExistingMention {
+  user_id: string;
+  display_name: string;
+}
+
+async function replaceMentions(
+  db: DbClient,
+  messageId: string,
+  body: string,
+  ids: string[],
+  existing: ExistingMention[] = [],
+): Promise<void> {
+  await db.query('DELETE FROM message_mentions WHERE message_id = $1', [messageId]);
+  if (!ids.length) return;
+  const previous = new Map(existing.map((mention) => [mention.user_id, mention.display_name]));
+  const users = await db.query<{ id: string; display_name: string; is_active: boolean }>(
+    'SELECT id, display_name, is_active FROM users WHERE id = ANY($1::uuid[])',
+    [ids],
+  );
+  const byId = new Map(users.rows.map((row) => [row.id, row]));
+  for (const id of ids) {
+    const mentionedUser = byId.get(id);
+    if (!mentionedUser || (!mentionedUser.is_active && !previous.has(id))) {
+      throw errors.validation('Упомянуть можно только активного сотрудника');
+    }
+    const displayName = previous.get(id) ?? mentionedUser.display_name;
+    if (!body.includes(`@${displayName}`)) continue;
+    await db.query(
+      'INSERT INTO message_mentions (message_id, user_id, display_name) VALUES ($1, $2, $3)',
+      [messageId, id, displayName],
+    );
+  }
 }
 
 export async function createMessage(user: AuthUser, conversationId: string, input: MessageInput): Promise<Record<string, unknown>> {
@@ -341,6 +411,9 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
   if (!input.entity && (!body || body.length > 4000)) throw errors.validation('Сообщение должно содержать от 1 до 4000 символов');
   if (body.length > 4000) throw errors.validation('Сообщение не должно превышать 4000 символов');
   const clientMessageId = input.clientMessageId;
+  const replyToId = input.replyToMessageId === undefined || input.replyToMessageId === null || input.replyToMessageId === ''
+    ? null : uuid(input.replyToMessageId, 'reply_to_message_id');
+  const mentionIds = messageMentionIds(input.mentionUserIds);
   const existing = await pool.query<{ id: string; conversation_id: string }>(
     'SELECT id, conversation_id FROM messages WHERE author_id = $1 AND client_message_id = $2',
     [user.id, clientMessageId],
@@ -368,12 +441,22 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
     if (access.archivedAt) throw new Error('ARCHIVED');
     if (!canSendMessage(user, access, participant)) throw errors.access();
     if (contract && conversation.type !== 'general') throw errors.validation('Карточку договора можно отправить только в общий чат');
+    if (replyToId && conversation.type !== 'general') throw errors.validation('Ответы доступны только в общем чате');
+    if (mentionIds.length && conversation.type !== 'general') throw errors.validation('Упоминания доступны только в общем чате');
+    if (replyToId) {
+      const target = await client.query(
+        'SELECT id FROM messages WHERE id = $1 AND conversation_id = $2',
+        [replyToId, conversationId],
+      );
+      if (!target.rows[0]) throw errors.validation('Исходное сообщение не найдено в этом чате');
+    }
     const inserted = await client.query<{ id: string }>(
-      `INSERT INTO messages (conversation_id, author_id, body, client_message_id)
-       VALUES ($1, $2, $3, $4) RETURNING id`,
-      [conversationId, user.id, body, clientMessageId],
+      `INSERT INTO messages (conversation_id, author_id, body, client_message_id, reply_to_message_id)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [conversationId, user.id, body, clientMessageId, replyToId],
     );
     const id = inserted.rows[0].id;
+    await replaceMentions(client, id, body, mentionIds);
     if (contract) {
       await client.query(
         `INSERT INTO message_entity_links
@@ -433,6 +516,7 @@ async function mutateMessage(
   conversationId: string,
   messageId: string,
   inputBody: unknown,
+  inputMentionIds: unknown,
   remove: boolean,
 ): Promise<Record<string, unknown>> {
   let body = '';
@@ -471,10 +555,19 @@ async function mutateMessage(
     if (remove) {
       await client.query('UPDATE messages SET body = $1, deleted_at = now() WHERE id = $2', ['', messageId]);
       await client.query('DELETE FROM message_entity_links WHERE message_id = $1', [messageId]);
+      await client.query('DELETE FROM message_mentions WHERE message_id = $1', [messageId]);
       return;
     }
     const entity = await client.query('SELECT 1 FROM message_entity_links WHERE message_id = $1', [messageId]);
     if (!entity.rows[0] && !body) throw errors.validation('Сообщение должно содержать от 1 до 4000 символов');
+    const existingMentions = await client.query<ExistingMention>(
+      'SELECT user_id, display_name FROM message_mentions WHERE message_id = $1',
+      [messageId],
+    );
+    const mentionIds = inputMentionIds === undefined
+      ? existingMentions.rows.map((mention) => mention.user_id) : messageMentionIds(inputMentionIds);
+    if (mentionIds.length && conversation.type !== 'general') throw errors.validation('Упоминания доступны только в общем чате');
+    await replaceMentions(client, messageId, body, mentionIds, existingMentions.rows);
     await client.query('UPDATE messages SET body = $1, edited_at = now() WHERE id = $2', [body, messageId]);
   }).catch((error) => {
     if (error instanceof Error && error.message === 'ARCHIVED') {
@@ -496,12 +589,12 @@ async function mutateMessage(
   return { message, conversation };
 }
 
-export function editMessage(user: AuthUser, conversationId: string, messageId: string, body: unknown) {
-  return mutateMessage(user, conversationId, messageId, body, false);
+export function editMessage(user: AuthUser, conversationId: string, messageId: string, body: unknown, mentionUserIds?: unknown) {
+  return mutateMessage(user, conversationId, messageId, body, mentionUserIds, false);
 }
 
 export function deleteMessage(user: AuthUser, conversationId: string, messageId: string) {
-  return mutateMessage(user, conversationId, messageId, undefined, true);
+  return mutateMessage(user, conversationId, messageId, undefined, undefined, true);
 }
 
 export async function findOrCreateContractChat(user: AuthUser, externalId: string): Promise<Record<string, unknown>> {

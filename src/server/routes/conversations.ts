@@ -83,6 +83,8 @@ conversationsRouter.post('/:id/messages', asyncRoute(async (req, res) => {
     body: req.body?.body,
     clientMessageId: req.body?.client_message_id,
     entity,
+    replyToMessageId: req.body?.reply_to_message_id,
+    mentionUserIds: req.body?.mention_user_ids,
   });
   res.status(201).json({ message });
 }));
@@ -90,7 +92,7 @@ conversationsRouter.post('/:id/messages', asyncRoute(async (req, res) => {
 conversationsRouter.patch('/:id/messages/:messageId', asyncRoute(async (req, res) => {
   const id = uuid(req.params.id, 'conversation_id');
   const messageId = uuid(req.params.messageId, 'message_id');
-  const result = await editMessage(req.user!, id, messageId, req.body?.body);
+  const result = await editMessage(req.user!, id, messageId, req.body?.body, req.body?.mention_user_ids);
   res.json(result);
 }));
 

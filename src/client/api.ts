@@ -27,6 +27,7 @@ export interface Conversation {
   archived_at: string | null;
   last_activity_at: string;
   unread_count: number;
+  has_unread_mention: boolean;
   last_message?: { id: string; body: string; author_name: string; created_at: string; edited_at: string | null; deleted_at: string | null } | null;
   contract?: { external_id: string; number: string; client_name: string } | null;
 }
@@ -39,6 +40,21 @@ export interface Participant {
   created_at: string;
 }
 
+export interface MessageMention {
+  user_id: string;
+  display_name: string;
+}
+
+export interface MessageReply {
+  id: string;
+  body: string;
+  author: { id: string; display_name: string } | null;
+  created_at: string | null;
+  deleted_at: string | null;
+  has_entity: boolean;
+  unavailable: boolean;
+}
+
 export interface Message {
   id: string;
   conversation_id: string;
@@ -48,6 +64,8 @@ export interface Message {
   edited_at: string | null;
   deleted_at: string | null;
   author: { id: string; display_name: string };
+  reply_to: MessageReply | null;
+  mentions: MessageMention[];
   entity?: {
     external_id: string;
     display_number: string;

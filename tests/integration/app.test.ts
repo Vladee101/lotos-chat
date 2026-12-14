@@ -109,7 +109,7 @@ function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean)
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
     await pool.query(migration);
     if (name === '003_message_editing.sql') {
@@ -334,10 +334,89 @@ test('автор редактирует только своё сообщение
   assert.equal(history.body.messages.find((item: { id: string }) => item.id === messageId).body, 'Изменено\nстрока');
 });
 
+test('ответы и упоминания работают только в общем чате и синхронизируются с оригиналом', async () => {
+  const original = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Исходное сообщение для ответа', client_message_id: 'reply-original-1' });
+  assert.equal(original.status, 201);
+
+  const reply = await adminAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', adminCsrf)
+    .send({
+      body: 'Ответ @Сотрудник',
+      client_message_id: 'reply-with-mention-1',
+      reply_to_message_id: original.body.message.id,
+      mention_user_ids: [employeeId, employeeId],
+    });
+  assert.equal(reply.status, 201);
+  assert.equal(reply.body.message.reply_to.id, original.body.message.id);
+  assert.equal(reply.body.message.reply_to.body, 'Исходное сообщение для ответа');
+  assert.equal(reply.body.message.reply_to.unavailable, false);
+  assert.deepEqual(reply.body.message.mentions, [{ user_id: employeeId, display_name: 'Сотрудник' }]);
+
+  const mentionedView = await employeeAgent.get(`/api/v1/conversations/${generalId}`);
+  assert.equal(mentionedView.body.conversation.has_unread_mention, true);
+  const authorView = await adminAgent.get(`/api/v1/conversations/${generalId}`);
+  assert.equal(authorView.body.conversation.has_unread_mention, false);
+
+  const hiddenMention = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Без видимого упоминания', client_message_id: 'hidden-mention-1', mention_user_ids: [adminId] });
+  assert.equal(hiddenMention.status, 201);
+  assert.deepEqual(hiddenMention.body.message.mentions, []);
+  const missingUser = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: '@Отсутствующий', client_message_id: 'missing-mention-1', mention_user_ids: ['99999999-9999-9999-9999-999999999999'] });
+  assert.equal(missingUser.status, 422);
+
+  const otherChat = await employeeAgent.post('/api/v1/integrations/bplus/contracts/1002/chat')
+    .set('X-CSRF-Token', employeeCsrf).send();
+  const otherMessage = await employeeAgent.post(`/api/v1/conversations/${otherChat.body.conversation_id}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Сообщение другого чата', client_message_id: 'reply-other-chat-1' });
+  const crossChat = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Недопустимый ответ', client_message_id: 'reply-cross-chat-1', reply_to_message_id: otherMessage.body.message.id });
+  assert.equal(crossChat.status, 422);
+  const replyOutsideGeneral = await employeeAgent.post(`/api/v1/conversations/${otherChat.body.conversation_id}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Ответ вне общего', client_message_id: 'reply-outside-general-1', reply_to_message_id: original.body.message.id });
+  assert.equal(replyOutsideGeneral.status, 422);
+  const mentionOutsideGeneral = await employeeAgent.post(`/api/v1/conversations/${otherChat.body.conversation_id}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: '@Сотрудник', client_message_id: 'mention-outside-general-1', mention_user_ids: [employeeId] });
+  assert.equal(mentionOutsideGeneral.status, 422);
+
+  const editedReply = await adminAgent.patch(`/api/v1/conversations/${generalId}/messages/${reply.body.message.id}`)
+    .set('X-CSRF-Token', adminCsrf)
+    .send({ body: 'Ответ без упоминания', mention_user_ids: [] });
+  assert.equal(editedReply.status, 200);
+  assert.deepEqual(editedReply.body.message.mentions, []);
+  assert.equal((await pool.query('SELECT 1 FROM message_mentions WHERE message_id = $1', [reply.body.message.id])).rowCount, 0);
+
+  const editedOriginal = await employeeAgent.patch(`/api/v1/conversations/${generalId}/messages/${original.body.message.id}`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Изменённый оригинал' });
+  assert.equal(editedOriginal.status, 200);
+  let context = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`)
+    .query({ around: reply.body.message.id, limit: 3 });
+  assert.equal(context.body.messages.find((message: { id: string }) => message.id === reply.body.message.id).reply_to.body, 'Изменённый оригинал');
+
+  const deletedOriginal = await employeeAgent.delete(`/api/v1/conversations/${generalId}/messages/${original.body.message.id}`)
+    .set('X-CSRF-Token', employeeCsrf);
+  assert.equal(deletedOriginal.status, 200);
+  context = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`)
+    .query({ around: reply.body.message.id, limit: 3 });
+  const replyAfterDelete = context.body.messages.find((message: { id: string }) => message.id === reply.body.message.id);
+  assert.equal(replyAfterDelete.reply_to.body, '');
+  assert.equal(replyAfterDelete.reply_to.unavailable, false);
+  assert.ok(replyAfterDelete.reply_to.deleted_at);
+});
+
 test('мягкое удаление очищает карточку, сохраняет историю и пересчитывает непрочитанные', async () => {
   const card = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
     .set('X-CSRF-Token', employeeCsrf)
-    .send({ body: 'Комментарий', client_message_id: 'delete-card-1', entity: { external_id: '1001' } });
+    .send({ body: 'Комментарий @Сотрудник', client_message_id: 'delete-card-1', entity: { external_id: '1001' }, mention_user_ids: [employeeId] });
   assert.equal(card.status, 201);
   const cardId = card.body.message.id as string;
   const removed = await employeeAgent.delete(`/api/v1/conversations/${generalId}/messages/${cardId}`)
@@ -355,6 +434,8 @@ test('мягкое удаление очищает карточку, сохра�
   assert.ok(stored.rows[0].deleted_at);
   const links = await pool.query('SELECT count(*) FROM message_entity_links WHERE message_id = $1', [cardId]);
   assert.equal(Number(links.rows[0].count), 0);
+  const mentions = await pool.query('SELECT count(*) FROM message_mentions WHERE message_id = $1', [cardId]);
+  assert.equal(Number(mentions.rows[0].count), 0);
   const history = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`).query({ limit: 100 });
   const tombstone = history.body.messages.find((item: { id: string }) => item.id === cardId);
   assert.equal(tombstone.body, '');
@@ -509,7 +590,10 @@ test('общий чат хранит последние 500 сообщений, 
     [generalId, employeeId],
   );
   const oldest = seeded.rows.find((row) => row.body === 'Сообщение 1');
+  const replyHolder = seeded.rows.find((row) => row.body === 'Сообщение 500');
   assert.ok(oldest);
+  assert.ok(replyHolder);
+  await pool.query('UPDATE messages SET reply_to_message_id = $1 WHERE id = $2', [oldest.id, replyHolder.id]);
   await pool.query(
     `INSERT INTO message_entity_links
        (message_id, source, entity_type, external_entity_id, display_number, display_title)
@@ -555,6 +639,12 @@ test('общий чат хранит последние 500 сообщений, 
   );
   assert.equal(firstRetained.rows[0].body, 'Сообщение 2');
   assert.equal((await pool.query('SELECT 1 FROM message_entity_links WHERE message_id = $1', [oldest.id])).rowCount, 0);
+  const replyContext = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages`)
+    .query({ around: replyHolder.id, limit: 3 });
+  const retainedReply = replyContext.body.messages.find((message: { id: string }) => message.id === replyHolder.id);
+  assert.equal(retainedReply.reply_to.id, oldest.id);
+  assert.equal(retainedReply.reply_to.unavailable, true);
+  assert.equal(retainedReply.reply_to.body, '');
   const marker = await pool.query<{ last_read_message_id: string | null }>(
     'SELECT last_read_message_id FROM conversation_reads WHERE user_id = $1 AND conversation_id = $2',
     [adminId, generalId],
@@ -569,6 +659,7 @@ test('общий чат хранит последние 500 сообщений, 
     .set('X-CSRF-Token', employeeCsrf).send();
   assert.equal(opened.status, 200);
   const contractId = opened.body.conversation_id as string;
+  await pool.query('DELETE FROM messages WHERE conversation_id = $1', [contractId]);
   await pool.query(
     `INSERT INTO messages (conversation_id, author_id, body, client_message_id, created_at)
      SELECT $1, $2, 'Договор ' || n, 'retention-contract-seed-' || n,
