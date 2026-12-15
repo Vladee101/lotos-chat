@@ -334,7 +334,7 @@ test('автор редактирует только своё сообщение
   assert.equal(history.body.messages.find((item: { id: string }) => item.id === messageId).body, 'Изменено\nстрока');
 });
 
-test('ответы и упоминания работают только в общем чате и синхронизируются с оригиналом', async () => {
+test('ответы и упоминания работают в общем чате и чатах договоров и синхронизируются с оригиналом', async () => {
   const original = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
     .set('X-CSRF-Token', employeeCsrf)
     .send({ body: 'Исходное сообщение для ответа', client_message_id: 'reply-original-1' });
@@ -378,14 +378,42 @@ test('ответы и упоминания работают только в об
     .set('X-CSRF-Token', employeeCsrf)
     .send({ body: 'Недопустимый ответ', client_message_id: 'reply-cross-chat-1', reply_to_message_id: otherMessage.body.message.id });
   assert.equal(crossChat.status, 422);
-  const replyOutsideGeneral = await employeeAgent.post(`/api/v1/conversations/${otherChat.body.conversation_id}/messages`)
+  const contractReply = await adminAgent.post(`/api/v1/conversations/${otherChat.body.conversation_id}/messages`)
+    .set('X-CSRF-Token', adminCsrf)
+    .send({
+      body: 'Ответ в договоре @Сотрудник',
+      client_message_id: 'reply-contract-1',
+      reply_to_message_id: otherMessage.body.message.id,
+      mention_user_ids: [employeeId],
+    });
+  assert.equal(contractReply.status, 201);
+  assert.equal(contractReply.body.message.reply_to.id, otherMessage.body.message.id);
+  assert.deepEqual(contractReply.body.message.mentions, [{ user_id: employeeId, display_name: 'Сотрудник' }]);
+  const contractMentionedView = await employeeAgent.get(`/api/v1/conversations/${otherChat.body.conversation_id}`);
+  assert.equal(contractMentionedView.body.conversation.has_unread_mention, true);
+  const editedContractReply = await adminAgent.patch(`/api/v1/conversations/${otherChat.body.conversation_id}/messages/${contractReply.body.message.id}`)
+    .set('X-CSRF-Token', adminCsrf)
+    .send({ body: 'Ответ в договоре без упоминания', mention_user_ids: [] });
+  assert.equal(editedContractReply.status, 200);
+  assert.deepEqual(editedContractReply.body.message.mentions, []);
+  const contractAfterEdit = await employeeAgent.get(`/api/v1/conversations/${otherChat.body.conversation_id}`);
+  assert.equal(contractAfterEdit.body.conversation.has_unread_mention, false);
+
+  const closedChat = await employeeAgent.post('/api/v1/conversations')
     .set('X-CSRF-Token', employeeCsrf)
-    .send({ body: 'Ответ вне общего', client_message_id: 'reply-outside-general-1', reply_to_message_id: original.body.message.id });
-  assert.equal(replyOutsideGeneral.status, 422);
-  const mentionOutsideGeneral = await employeeAgent.post(`/api/v1/conversations/${otherChat.body.conversation_id}/messages`)
+    .send({ participant_id: adminId, title: 'Проверка ограничений ответов' });
+  assert.equal(closedChat.status, 201);
+  const closedOriginal = await employeeAgent.post(`/api/v1/conversations/${closedChat.body.conversation.id}/messages`)
     .set('X-CSRF-Token', employeeCsrf)
-    .send({ body: '@Сотрудник', client_message_id: 'mention-outside-general-1', mention_user_ids: [employeeId] });
-  assert.equal(mentionOutsideGeneral.status, 422);
+    .send({ body: 'Сообщение закрытого чата', client_message_id: 'reply-closed-original-1' });
+  const closedReply = await employeeAgent.post(`/api/v1/conversations/${closedChat.body.conversation.id}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Ответ в закрытом чате', client_message_id: 'reply-closed-1', reply_to_message_id: closedOriginal.body.message.id });
+  assert.equal(closedReply.status, 422);
+  const closedMention = await employeeAgent.post(`/api/v1/conversations/${closedChat.body.conversation.id}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: '@Сотрудник', client_message_id: 'mention-closed-1', mention_user_ids: [employeeId] });
+  assert.equal(closedMention.status, 422);
 
   const editedReply = await adminAgent.patch(`/api/v1/conversations/${generalId}/messages/${reply.body.message.id}`)
     .set('X-CSRF-Token', adminCsrf)
