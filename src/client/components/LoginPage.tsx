@@ -38,7 +38,7 @@ export default function LoginPage() {
         <form className="login-form" onSubmit={submit}>
           <div className="mobile-login-logo"><Brand /></div>
           <div className="eyebrow">ДОБРО ПОЖАЛОВАТЬ</div>
-          <h2>С возвращением</h2>
+          <h2>Войти в чат</h2>
           <p>Войдите в корпоративный мессенджер с помощью своей учётной записи.</p>
           <label>Логин<input autoComplete="username" autoFocus value={loginValue} onChange={(e) => setLoginValue(e.target.value)} placeholder="Введите логин" required /></label>
           <label>Пароль<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Введите пароль" required /></label>

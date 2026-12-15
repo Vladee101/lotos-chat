@@ -83,6 +83,7 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .login-brand::before { content: ""; position: absolute; width: 460px; height: 460px; border: 1px solid rgba(255,255,255,.07); border-radius: 50%; right: -225px; top: -210px; box-shadow: 0 0 0 70px rgba(255,255,255,.025), 0 0 0 140px rgba(255,255,255,.018); pointer-events: none; }
 .login-brand::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: linear-gradient(90deg, var(--orange) 0 22%, transparent 22%); }
 .login-brand > * { position: relative; z-index: 1; }
+.login-brand-lockup { display: flex; align-items: center; gap: 18px; }
 .login-brand .brand-name { color: #fff; font-size: 27px; }
 .login-brand .brand-tagline { color: #a9c0b6; font-size: 9px; }
 .login-landscape { position: absolute; z-index: 0; width: 600px; max-width: none; color: #fff; opacity: .035; right: -110px; bottom: 55px; }
@@ -324,6 +325,7 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
   .login-brand { display: none; }
   .login-form-wrap { min-height: calc(100dvh - 40px); padding: 20px; }
   .login-form { background: #fff; border-radius: 14px; padding: 28px 23px; box-shadow: 0 8px 40px rgba(30,60,45,.06); }
+  .login-form h2 { font-size: clamp(24px, 8vw, 34px); white-space: nowrap; }
   .mobile-login-logo { display: flex; align-items: center; gap: 10px; margin-bottom: 20px; }
   .mobile-login-logo .brand-name { font-size: 23px; }
   .mobile-login-logo .brand-tagline { max-width: 225px; }
