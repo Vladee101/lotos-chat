@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { Message } from '../src/client/api.js';
+import {
+  MAX_SEEN_MESSAGE_IDS,
+  clearUnchangedDraft,
+  mergeMessages,
+  rememberMessageId,
+  type ComposerDraft,
+} from '../src/client/components/chatState.js';
+
+function message(id: string, createdAt: string, overrides: Partial<Message> = {}): Message {
+  return {
+    id,
+    conversation_id: 'conversation-a',
+    body: `Сообщение ${id}`,
+    client_message_id: `client-${id}`,
+    created_at: createdAt,
+    edited_at: null,
+    deleted_at: null,
+    author: { id: 'author-a', display_name: 'Сотрудник' },
+    reply_to: null,
+    mentions: [],
+    entity: null,
+    ...overrides,
+  };
+}
+
+test('история не перезаписывает сообщение, уже полученное через WebSocket', () => {
+  const history = [message('old', '2026-12-16T10:00:00.000Z')];
+  const realtime = message('new', '2026-12-16T10:01:00.000Z');
+  const result = mergeMessages([realtime], history);
+  assert.deepEqual(result.map((item) => item.id), ['old', 'new']);
+});
+
+test('запоздалый снимок истории не отменяет свежее редактирование', () => {
+  const stale = message('same', '2026-12-16T10:00:00.000Z', { body: 'Исходный текст' });
+  const edited = { ...stale, body: 'Изменённый текст', edited_at: '2026-12-16T10:02:00.000Z' };
+  assert.equal(mergeMessages([edited], [stale])[0].body, 'Изменённый текст');
+  assert.equal(mergeMessages([stale], [edited])[0].body, 'Изменённый текст');
+});
+
+test('кеш увиденных ID ограничен и сохраняет недавно использованные записи', () => {
+  const seen = new Set<string>();
+  for (let index = 0; index < MAX_SEEN_MESSAGE_IDS; index += 1) rememberMessageId(seen, `id-${index}`);
+  rememberMessageId(seen, 'id-0');
+  rememberMessageId(seen, 'latest');
+  assert.equal(seen.size, MAX_SEEN_MESSAGE_IDS);
+  assert.equal(seen.has('id-0'), true);
+  assert.equal(seen.has('id-1'), false);
+  assert.equal(seen.has('latest'), true);
+});
+
+test('завершение отправки очищает только неизменённый черновик своего чата', () => {
+  const drafts = new Map<string, ComposerDraft>([
+    ['conversation-a', { body: 'Отправленный текст', mentions: [], revision: 10 }],
+    ['conversation-b', { body: 'Черновик другого чата', mentions: [], revision: 20 }],
+  ]);
+  assert.equal(clearUnchangedDraft(drafts, 'conversation-a', 11), false);
+  assert.equal(drafts.get('conversation-a')?.body, 'Отправленный текст');
+  assert.equal(clearUnchangedDraft(drafts, 'conversation-a', 10), true);
+  assert.equal(drafts.has('conversation-a'), false);
+  assert.equal(drafts.get('conversation-b')?.body, 'Черновик другого чата');
+});

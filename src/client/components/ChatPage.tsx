@@ -3,18 +3,13 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../auth';
 import { api, formatTime, openContract, type Conversation, type Contract, type Message, type MessageMention, type MessageMutation, type MessageReply, type Participant, type User } from '../api';
 import { playMessageNotification } from '../notificationSound';
+import { clearUnchangedDraft, mergeMessages, rememberMessageId, type ComposerDraft } from './chatState';
 import ContractSearch from './ContractSearch';
 import EmployeePicker from './EmployeePicker';
 import MentionTextarea from './MentionTextarea';
 import MessageSearch from './MessageSearch';
 import Modal from './Modal';
 import Shell from './Shell';
-
-function mergeMessages(current: Message[], incoming: Message[]): Message[] {
-  const map = new Map<string, Message>();
-  for (const message of [...current, ...incoming]) map.set(message.id, message);
-  return Array.from(map.values()).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
-}
 
 function messagePreview(message: Message): string {
   if (message.deleted_at) return 'Сообщение удалено';
@@ -104,19 +99,61 @@ export default function ChatPage() {
   const messageTargetRef = useRef(messageTarget);
   const seenMessageIdsRef = useRef(new Set<string>());
   const readMessagesRef = useRef(new Map<string, string>());
+  const historyVersionRef = useRef(0);
+  const draftsRef = useRef(new Map<string, ComposerDraft>());
+  const composerValueRef = useRef(composer);
+  const composerMentionsRef = useRef(composerMentions);
+  const draftRevisionRef = useRef(0);
+  const nextDraftRevisionRef = useRef(1);
   const syncRef = useRef<() => Promise<void>>(async () => {});
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  const pendingRef = useRef<{ body: string; entity?: unknown; replyToId?: string; mentionUserIds: string[]; id: string } | null>(null);
+  const pendingRef = useRef<{ conversationId: string; body: string; entity?: unknown; replyToId?: string; mentionUserIds: string[]; id: string } | null>(null);
+
+  composerValueRef.current = composer;
+  composerMentionsRef.current = composerMentions;
 
   useEffect(() => { selectedRef.current = selectedId; }, [selectedId]);
   useEffect(() => { currentRef.current = current; }, [current]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { messageTargetRef.current = messageTarget; }, [messageTarget]);
-  useEffect(() => { setReplyTo(null); setComposerMentions([]); setCallOpen(false); }, [selectedId]);
+  useEffect(() => {
+    const draft = selectedId ? draftsRef.current.get(selectedId) : undefined;
+    const body = draft?.body ?? '';
+    const mentions = draft?.mentions ?? [];
+    composerValueRef.current = body;
+    composerMentionsRef.current = mentions;
+    draftRevisionRef.current = draft?.revision ?? 0;
+    setComposer(body);
+    setComposerMentions(mentions);
+    setReplyTo(null);
+    setCallOpen(false);
+    return () => {
+      if (!selectedId) return;
+      draftsRef.current.set(selectedId, {
+        body: composerValueRef.current,
+        mentions: composerMentionsRef.current,
+        revision: draftRevisionRef.current,
+      });
+    };
+  }, [selectedId]);
+
+  function updateComposer(body: string): void {
+    composerValueRef.current = body;
+    draftRevisionRef.current = nextDraftRevisionRef.current++;
+    setComposer(body);
+  }
+
+  function updateComposerMentions(mentions: MessageMention[]): void {
+    composerMentionsRef.current = mentions;
+    draftRevisionRef.current = nextDraftRevisionRef.current++;
+    setComposerMentions(mentions);
+  }
 
   const scrollBottom = useCallback(() => {
+    const conversationId = selectedRef.current;
     requestAnimationFrame(() => {
+      if (selectedRef.current !== conversationId) return;
       if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
       setNewMessages(false);
     });
@@ -135,6 +172,10 @@ export default function ChatPage() {
   }, []);
 
   const markLatestRead = useCallback(() => {
+    if (document.visibilityState !== 'visible') return;
+    const element = scrollRef.current;
+    const nearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 100;
+    if (!nearBottom) return;
     const conversationId = selectedRef.current;
     const latest = messagesRef.current[messagesRef.current.length - 1];
     if (conversationId && latest?.conversation_id === conversationId) markRead(conversationId, latest.id);
@@ -147,12 +188,13 @@ export default function ChatPage() {
   }, []);
 
   const receiveMessage = useCallback((message: Message) => {
-    const isNew = !seenMessageIdsRef.current.has(message.id);
+    const isLoaded = messagesRef.current.some((item) => item.id === message.id);
+    const isNew = !seenMessageIdsRef.current.has(message.id) && !isLoaded;
     const isOwn = message.author.id === user?.id;
     const isSelected = message.conversation_id === selectedRef.current;
     const mentionsUser = Boolean(user && message.mentions.some((mention) => mention.user_id === user.id));
     const viewingTarget = isSelected && Boolean(messageTargetRef.current);
-    seenMessageIdsRef.current.add(message.id);
+    rememberMessageId(seenMessageIdsRef.current, message.id);
     if (isNew && !isOwn) playMessageNotification();
     const element = isSelected ? scrollRef.current : null;
     const nearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 100;
@@ -179,7 +221,7 @@ export default function ChatPage() {
   }, [markRead, scrollBottom, user?.id]);
 
   const applyMessageMutation = useCallback(({ message, conversation }: MessageMutation) => {
-    seenMessageIdsRef.current.add(message.id);
+    rememberMessageId(seenMessageIdsRef.current, message.id);
     if (message.conversation_id === selectedRef.current) {
       setMessages((items) => updateReplyReferences(items.some((item) => item.id === message.id) ? mergeMessages(items, [message]) : items, message));
     }
@@ -194,6 +236,7 @@ export default function ChatPage() {
 
   const applyMessagesPruned = useCallback((conversation: Conversation, messageIds: string[]) => {
     const pruned = new Set(messageIds);
+    for (const messageId of messageIds) seenMessageIdsRef.current.delete(messageId);
     setMessages((items) => items.filter((item) => !pruned.has(item.id)).map((item) => item.reply_to && pruned.has(item.reply_to.id) ? {
       ...item,
       reply_to: { ...item.reply_to, body: '', author: null, created_at: null, deleted_at: null, has_entity: false, unavailable: true },
@@ -232,6 +275,7 @@ export default function ChatPage() {
 
   useEffect(() => {
     if (!selectedId) return;
+    const historyVersion = ++historyVersionRef.current;
     let cancelled = false;
     if (messageTarget && messageTarget.conversationId !== selectedId) return;
     const target = messageTarget;
@@ -252,32 +296,34 @@ export default function ChatPage() {
       api<{ conversation: Conversation }>(`/conversations/${selectedId}`),
       api<HistoryResponse>(historyPath),
     ]).then(([conversationResult, history]) => {
-      if (cancelled) return;
-      for (const message of history.messages) seenMessageIdsRef.current.add(message.id);
+      if (cancelled || historyVersionRef.current !== historyVersion) return;
+      for (const message of history.messages) rememberMessageId(seenMessageIdsRef.current, message.id);
       setCurrent(conversationResult.conversation);
-      setMessages(history.messages);
+      setMessages((items) => mergeMessages(items, history.messages));
       setHasMore(history.has_more);
       setNextBefore(history.next_before);
       setHasNewer(Boolean(history.has_newer));
       if (target) {
         setHighlightedMessageId(target.messageId);
-        requestAnimationFrame(() => document.getElementById(`message-${target.messageId}`)?.scrollIntoView({ block: 'center' }));
+        requestAnimationFrame(() => {
+          if (!cancelled && historyVersionRef.current === historyVersion) {
+            document.getElementById(`message-${target.messageId}`)?.scrollIntoView({ block: 'center' });
+          }
+        });
       } else {
         scrollBottom();
       }
       const latest = history.messages[history.messages.length - 1];
-      if (latest && !history.has_newer) markRead(selectedId, latest.id);
+      if (latest && !history.has_newer && !target && document.visibilityState === 'visible') markRead(selectedId, latest.id);
       if (conversationResult.conversation.type === 'closed') loadParticipants(selectedId);
-    }).catch((reason) => { if (!cancelled) setError(reason.message); })
-      .finally(() => { if (!cancelled) setLoading(false); });
+    }).catch((reason) => { if (!cancelled && historyVersionRef.current === historyVersion) setError(reason.message); })
+      .finally(() => { if (!cancelled && historyVersionRef.current === historyVersion) setLoading(false); });
     return () => { cancelled = true; };
   }, [selectedId, messageTarget, scrollBottom, markRead, loadParticipants]);
 
   useEffect(() => {
     const onVisibilityChange = () => {
-      const element = scrollRef.current;
-      const nearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 100;
-      if (document.visibilityState === 'visible' && nearBottom) markLatestRead();
+      if (document.visibilityState === 'visible') markLatestRead();
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -286,6 +332,7 @@ export default function ChatPage() {
   const syncCurrent = useCallback(async () => {
     const id = selectedRef.current;
     if (!id) return;
+    const historyVersion = historyVersionRef.current;
     const target = messageTargetRef.current?.conversationId === id ? messageTargetRef.current : null;
     const historyPath = target
       ? `/conversations/${id}/messages?around=${encodeURIComponent(target.messageId)}&limit=50`
@@ -295,10 +342,10 @@ export default function ChatPage() {
       api<{ conversation: Conversation }>(`/conversations/${id}`),
       api<HistoryResponse>(historyPath),
     ]);
-    if (selectedRef.current !== id) return;
+    if (selectedRef.current !== id || historyVersionRef.current !== historyVersion) return;
     for (const message of history.messages) {
       if (!target && hadHistory && !seenMessageIdsRef.current.has(message.id)) receiveMessage(message);
-      seenMessageIdsRef.current.add(message.id);
+      rememberMessageId(seenMessageIdsRef.current, message.id);
     }
     setCurrent(conversationResult.conversation);
     const latestAlreadyRead = readMessagesRef.current.get(id) === conversationResult.conversation.last_message?.id;
@@ -307,9 +354,11 @@ export default function ChatPage() {
       ...conversationResult.conversation,
       ...(latestAlreadyRead ? { unread_count: 0, has_unread_mention: false } : {}),
     } : item));
-    const replaceHistory = Boolean(target) || conversationResult.conversation.type === 'general';
-    setMessages((items) => replaceHistory ? history.messages : mergeMessages(items, history.messages));
-    if (!hadHistory || replaceHistory) {
+    setMessages((items) => {
+      const merged = mergeMessages(items, history.messages);
+      return conversationResult.conversation.type === 'general' ? merged.slice(-500) : merged;
+    });
+    if (!hadHistory || target) {
       setHasMore(history.has_more);
       setNextBefore(history.next_before);
     }
@@ -382,27 +431,47 @@ export default function ChatPage() {
 
   async function sendMessage(body: string, entity?: { external_id: string }): Promise<void> {
     const normalized = body.trim();
+    const conversationId = selectedId;
+    const draftRevision = body === composerValueRef.current ? draftRevisionRef.current : null;
+    const targetAtStart = messageTargetRef.current?.conversationId === conversationId ? messageTargetRef.current : null;
     const pending = pendingRef.current;
     const supportsDiscussion = currentRef.current?.type === 'general' || currentRef.current?.type === 'contract';
     const replyToId = supportsDiscussion ? replyTo?.id : undefined;
     const mentionUserIds = supportsDiscussion ? composerMentions.map((mention) => mention.user_id) : [];
     const sameEntity = JSON.stringify(pending?.entity) === JSON.stringify(entity);
     const sameMentions = JSON.stringify(pending?.mentionUserIds) === JSON.stringify(mentionUserIds);
-    const id = pending && pending.body === normalized && sameEntity && sameMentions && pending.replyToId === replyToId ? pending.id : crypto.randomUUID();
-    pendingRef.current = { body: normalized, entity, replyToId, mentionUserIds, id };
+    const id = pending && pending.conversationId === conversationId && pending.body === normalized && sameEntity && sameMentions && pending.replyToId === replyToId ? pending.id : crypto.randomUUID();
+    pendingRef.current = { conversationId, body: normalized, entity, replyToId, mentionUserIds, id };
     setSending(true);
     setError('');
     try {
-      const result = await api<{ message: Message }>(`/conversations/${selectedId}/messages`, {
+      const result = await api<{ message: Message }>(`/conversations/${conversationId}/messages`, {
         method: 'POST',
         body: JSON.stringify({ body: normalized, client_message_id: id, entity, reply_to_message_id: replyToId, mention_user_ids: mentionUserIds }),
       });
       receiveMessage(result.message);
       pendingRef.current = null;
-      setComposer('');
-      setReplyTo(null);
-      setComposerMentions([]);
-      if (messageTargetRef.current) setMessageTarget(null); else scrollBottom();
+      if (draftRevision !== null) {
+        if (selectedRef.current === conversationId && draftRevisionRef.current === draftRevision) {
+          clearUnchangedDraft(draftsRef.current, conversationId, draftRevision);
+          draftRevisionRef.current = nextDraftRevisionRef.current++;
+          composerValueRef.current = '';
+          composerMentionsRef.current = [];
+          setComposer('');
+          setComposerMentions([]);
+          setReplyTo(null);
+        } else {
+          clearUnchangedDraft(draftsRef.current, conversationId, draftRevision);
+        }
+      }
+      if (selectedRef.current === conversationId) {
+        const activeTarget = messageTargetRef.current;
+        if (targetAtStart && activeTarget?.conversationId === targetAtStart.conversationId && activeTarget.messageId === targetAtStart.messageId) {
+          setMessageTarget(null);
+        } else if (!activeTarget) {
+          scrollBottom();
+        }
+      }
     } catch (reason) {
       setError(reason instanceof Error ? `${reason.message}. Текст сохранён — можно повторить отправку.` : 'Не удалось подтвердить отправку. Повторите попытку');
       throw reason;
@@ -523,9 +592,9 @@ export default function ChatPage() {
       setError('Сообщение не должно превышать 4000 символов');
       return;
     }
-    setComposer(nextComposer);
-    setComposerMentions((items) => [
-      ...items.filter((item) => item.user_id !== employee.id),
+    updateComposer(nextComposer);
+    updateComposerMentions([
+      ...composerMentions.filter((item) => item.user_id !== employee.id),
       { user_id: employee.id, display_name: employee.display_name },
     ]);
     setCallOpen(false);
@@ -557,17 +626,29 @@ export default function ChatPage() {
 
   async function loadMore() {
     if (!nextBefore || loadingMore || !hasMore) return;
+    const conversationId = selectedId;
+    const cursor = nextBefore;
+    const historyVersion = historyVersionRef.current;
     const element = scrollRef.current;
     const oldHeight = element?.scrollHeight ?? 0;
     const oldTop = element?.scrollTop ?? 0;
     setLoadingMore(true);
     try {
-      const result = await api<HistoryResponse>(`/conversations/${selectedId}/messages?before=${encodeURIComponent(nextBefore)}&limit=50`);
-      setMessages((items) => mergeMessages(result.messages, items));
+      const result = await api<HistoryResponse>(`/conversations/${conversationId}/messages?before=${encodeURIComponent(cursor)}&limit=50`);
+      if (selectedRef.current !== conversationId || historyVersionRef.current !== historyVersion) return;
+      setMessages((items) => mergeMessages(items, result.messages));
       setHasMore(result.has_more);
       setNextBefore(result.next_before);
-      requestAnimationFrame(() => { if (element) element.scrollTop = element.scrollHeight - oldHeight + oldTop; });
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось загрузить историю'); } finally { setLoadingMore(false); }
+      requestAnimationFrame(() => {
+        if (element && selectedRef.current === conversationId && historyVersionRef.current === historyVersion) {
+          element.scrollTop = element.scrollHeight - oldHeight + oldTop;
+        }
+      });
+    } catch (reason) {
+      if (selectedRef.current === conversationId && historyVersionRef.current === historyVersion) {
+        setError(reason instanceof Error ? reason.message : 'Не удалось загрузить историю');
+      }
+    } finally { setLoadingMore(false); }
   }
 
   function onScroll(event: UIEvent<HTMLDivElement>) {
@@ -671,7 +752,7 @@ export default function ChatPage() {
             <div><strong>Ответ: {replyTo.author.display_name}</strong><span>{messagePreview(replyTo)}</span></div>
             <button type="button" className="icon-button" onClick={() => setReplyTo(null)} aria-label="Отменить ответ">×</button>
           </div>}
-          {displayCurrent?.archived_at ? <div className="archived-notice">Чат переведён в архив. История доступна, отправка недоступна.</div> : displayCurrent?.type === 'closed' && !displayCurrent.is_participant ? <div className="readonly-notice">Закрытый чат: режим только чтения. Отправка станет доступна после приглашения.</div> : <form className="composer" onSubmit={submit}><MentionTextarea enabled={supportsDiscussion} inputRef={composerRef} value={composer} onChange={setComposer} mentions={composerMentions} onMentionsChange={setComposerMentions} placeholder="Напишите сообщение…" ariaLabel="Текст сообщения" onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(e); } }} /><button className="send-button" disabled={sending || !composer.trim() || !selectedId} aria-label="Отправить сообщение">{sending ? <span className="loader loader-light" /> : '→'}</button></form>}
+          {displayCurrent?.archived_at ? <div className="archived-notice">Чат переведён в архив. История доступна, отправка недоступна.</div> : displayCurrent?.type === 'closed' && !displayCurrent.is_participant ? <div className="readonly-notice">Закрытый чат: режим только чтения. Отправка станет доступна после приглашения.</div> : <form className="composer" onSubmit={submit}><MentionTextarea enabled={supportsDiscussion} inputRef={composerRef} value={composer} onChange={updateComposer} mentions={composerMentions} onMentionsChange={updateComposerMentions} placeholder="Напишите сообщение…" ariaLabel="Текст сообщения" onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(e); } }} /><button className="send-button" disabled={sending || !composer.trim() || !selectedId} aria-label="Отправить сообщение">{sending ? <span className="loader loader-light" /> : '→'}</button></form>}
           <div className="composer-hint">{sending ? 'Отправляется…' : 'Enter — отправить · Shift + Enter — новая строка'}<span>{composer.length}/4000</span></div>
         </footer>
       </section>
