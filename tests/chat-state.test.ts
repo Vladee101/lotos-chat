@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { Message } from '../src/client/api.js';
 import {
   MAX_SEEN_MESSAGE_IDS,
+  applyReadMarker,
   clearUnchangedDraft,
   mergeMessages,
   rememberMessageId,
@@ -38,6 +39,34 @@ test('запоздалый снимок истории не отменяет с�
   const edited = { ...stale, body: 'Изменённый текст', edited_at: '2026-12-16T10:02:00.000Z' };
   assert.equal(mergeMessages([edited], [stale])[0].body, 'Изменённый текст');
   assert.equal(mergeMessages([stale], [edited])[0].body, 'Изменённый текст');
+});
+
+test('realtime-событие без сводки не стирает уже загруженные отметки прочтения', () => {
+  const initial = message('same', '2026-12-16T10:00:00.000Z', {
+    read_receipts: { reader_ids: ['reader-a'], expected_count: 1 },
+  });
+  const updated = message('same', '2026-12-16T10:00:00.000Z', { body: 'Изменённый текст', edited_at: '2026-12-16T10:03:00.000Z' });
+  assert.deepEqual(mergeMessages([initial], [updated])[0].read_receipts, initial.read_receipts);
+});
+
+test('маркер прочтения обновляет только сообщения своего чата не новее отметки', () => {
+  const first = message('first', '2026-12-16T10:00:00.000Z', {
+    read_receipts: { reader_ids: [], expected_count: 1 },
+  });
+  const second = message('second', '2026-12-16T10:02:00.000Z', {
+    read_receipts: { reader_ids: [], expected_count: 1 },
+  });
+  const other = message('other', '2026-12-16T10:00:00.000Z', {
+    conversation_id: 'conversation-b',
+    read_receipts: { reader_ids: [], expected_count: 1 },
+  });
+  const result = applyReadMarker([first, second, other], 'conversation-a', 'reader-a', 'middle', '2026-12-16T10:01:00.000Z');
+  assert.deepEqual(result[0].read_receipts?.reader_ids, ['reader-a']);
+  assert.deepEqual(result[1].read_receipts?.reader_ids, []);
+  assert.deepEqual(result[2].read_receipts?.reader_ids, []);
+  const repeated = applyReadMarker(result, 'conversation-a', 'reader-a', 'latest', '2026-12-16T10:03:00.000Z');
+  assert.deepEqual(repeated[0].read_receipts?.reader_ids, ['reader-a']);
+  assert.deepEqual(repeated[1].read_receipts?.reader_ids, ['reader-a']);
 });
 
 test('кеш увиденных ID ограничен и сохраняет недавно использованные записи', () => {

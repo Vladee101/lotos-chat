@@ -59,6 +59,55 @@ export function serializeConversation(row: Record<string, unknown>): Record<stri
   };
 }
 
+interface MessageReadReceipts {
+  reader_ids: string[];
+  expected_count: number | null;
+}
+
+async function attachReadReceipts(
+  messages: Record<string, unknown>[],
+  user: AuthUser,
+  db: DbClient = pool,
+): Promise<Record<string, unknown>[]> {
+  const ownMessages = messages.filter((message) => (
+    (message.author as { id: string }).id === user.id && !message.deleted_at
+  ));
+  if (!ownMessages.length) return messages;
+  const result = await db.query<{ id: string; reader_ids: string[]; expected_count: number | null }>(
+    `SELECT m.id,
+       COALESCE((
+         SELECT json_agg(cr.user_id ORDER BY cr.user_id)
+         FROM conversation_reads cr
+         JOIN messages read_message ON read_message.id = cr.last_read_message_id
+         WHERE cr.conversation_id = m.conversation_id
+           AND cr.user_id <> m.author_id
+           AND (read_message.created_at, read_message.id) >= (m.created_at, m.id)
+           AND (c.type <> 'closed' OR EXISTS (
+             SELECT 1 FROM conversation_participants reader_participant
+             WHERE reader_participant.conversation_id = m.conversation_id
+               AND reader_participant.user_id = cr.user_id
+           ))
+       ), '[]'::json) AS reader_ids,
+       CASE WHEN c.type = 'closed' THEN (
+         SELECT count(*)::integer FROM conversation_participants expected_participant
+         WHERE expected_participant.conversation_id = m.conversation_id
+           AND expected_participant.user_id <> m.author_id
+       ) ELSE NULL END AS expected_count
+     FROM messages m JOIN conversations c ON c.id = m.conversation_id
+     WHERE m.id = ANY($1::uuid[]) AND m.author_id = $2
+       AND c.type IN ('closed', 'contract')`,
+    [ownMessages.map((message) => message.id), user.id],
+  );
+  const receipts = new Map<string, MessageReadReceipts>(result.rows.map((row) => [row.id, {
+    reader_ids: row.reader_ids,
+    expected_count: row.expected_count === null ? null : Number(row.expected_count),
+  }]));
+  return messages.map((message) => {
+    const summary = receipts.get(message.id as string);
+    return summary ? { ...message, read_receipts: summary } : message;
+  });
+}
+
 export function serializeMessage(row: Record<string, unknown>): Record<string, unknown> {
   const deleted = Boolean(row.deleted_at);
   return {
@@ -176,18 +225,19 @@ export async function listConversations(user: AuthUser, includeArchived = true):
   return (includeArchived ? result.rows : result.rows.filter((row) => !row.archived_at)).map(serializeConversation);
 }
 
-export async function getMessageById(db: DbClient, messageId: string): Promise<Record<string, unknown>> {
+export async function getMessageById(db: DbClient, messageId: string, user?: AuthUser): Promise<Record<string, unknown>> {
   const result = await db.query(
     `SELECT ${MESSAGE_COLUMNS} ${MESSAGE_FROM}
      WHERE m.id = $1`,
     [messageId],
   );
   if (!result.rows[0]) throw errors.notFound('MESSAGE_NOT_FOUND', 'Сообщение не найдено');
-  return serializeMessage(result.rows[0]);
+  const message = serializeMessage(result.rows[0]);
+  return user ? (await attachReadReceipts([message], user, db))[0] : message;
 }
 
-async function saveReadMarker(db: DbClient, userId: string, conversationId: string, messageId: string): Promise<void> {
-  await db.query(
+async function saveReadMarker(db: DbClient, userId: string, conversationId: string, messageId: string): Promise<boolean> {
+  const result = await db.query(
     `INSERT INTO conversation_reads (user_id, conversation_id, last_read_message_id)
      VALUES ($1, $2, $3)
      ON CONFLICT (user_id, conversation_id) DO UPDATE
@@ -201,6 +251,25 @@ async function saveReadMarker(db: DbClient, userId: string, conversationId: stri
      )`,
     [userId, conversationId, messageId],
   );
+  return (result.rowCount ?? 0) > 0;
+}
+
+async function broadcastReadMarker(userId: string, conversationId: string, messageId: string): Promise<void> {
+  const result = await pool.query<{ created_at: Date; type: string; participant: boolean }>(
+    `SELECT m.created_at, c.type,
+       EXISTS(SELECT 1 FROM conversation_participants cp
+              WHERE cp.conversation_id = c.id AND cp.user_id = $2) AS participant
+     FROM messages m JOIN conversations c ON c.id = m.conversation_id
+     WHERE m.id = $1 AND m.conversation_id = $3`,
+    [messageId, userId, conversationId],
+  );
+  const marker = result.rows[0];
+  if (!marker || marker.type === 'general' || (marker.type === 'closed' && !marker.participant)) return;
+  await broadcastConversation('message.read', conversationId, {
+    reader_id: userId,
+    message_id: messageId,
+    message_created_at: iso(marker.created_at),
+  });
 }
 
 export async function markConversationRead(user: AuthUser, conversationId: string, messageId: string): Promise<Record<string, unknown>> {
@@ -210,8 +279,69 @@ export async function markConversationRead(user: AuthUser, conversationId: strin
     [messageId, conversationId],
   );
   if (!message.rows[0]) throw errors.validation('Сообщение не принадлежит чату');
-  await saveReadMarker(pool, user.id, conversationId, messageId);
+  const changed = await saveReadMarker(pool, user.id, conversationId, messageId);
+  if (changed) await broadcastReadMarker(user.id, conversationId, messageId);
   return getConversation(user, conversationId);
+}
+
+export async function listMessageReaders(
+  user: AuthUser,
+  conversationId: string,
+  messageId: string,
+): Promise<Record<string, unknown>> {
+  await getConversation(user, conversationId);
+  const targetResult = await pool.query<{ id: string; author_id: string; created_at: Date; type: string; deleted_at: Date | null }>(
+    `SELECT m.id, m.author_id, m.created_at, m.deleted_at, c.type
+     FROM messages m JOIN conversations c ON c.id = m.conversation_id
+     WHERE m.id = $1 AND m.conversation_id = $2`,
+    [messageId, conversationId],
+  );
+  const target = targetResult.rows[0];
+  if (!target || target.deleted_at) throw errors.notFound('MESSAGE_NOT_FOUND', 'Сообщение не найдено');
+  if (target.type === 'general') throw errors.validation('Список прочитавших недоступен в общем чате');
+  if (target.author_id !== user.id && user.role !== 'admin') throw errors.access();
+  const result = await pool.query<{
+    user_id: string;
+    display_name: string;
+    has_read: boolean;
+    mentioned: boolean;
+  }>(
+    `WITH status AS (
+       SELECT u.id AS user_id, u.display_name,
+         (read_message.id IS NOT NULL
+          AND (read_message.created_at, read_message.id) >= ($2::timestamptz, $3::uuid)) AS has_read,
+         participant.user_id IS NOT NULL AS participant,
+         EXISTS(SELECT 1 FROM message_mentions mention
+                WHERE mention.message_id = $4 AND mention.user_id = u.id) AS mentioned
+       FROM users u
+       LEFT JOIN conversation_reads cr ON cr.user_id = u.id AND cr.conversation_id = $1
+       LEFT JOIN messages read_message ON read_message.id = cr.last_read_message_id
+       LEFT JOIN conversation_participants participant
+         ON participant.user_id = u.id AND participant.conversation_id = $1
+       WHERE u.id <> $6
+     )
+     SELECT user_id, display_name, has_read, mentioned FROM status
+     WHERE ($5 = 'closed' AND participant)
+        OR ($5 = 'contract' AND (has_read OR mentioned))
+     ORDER BY display_name, user_id`,
+    [conversationId, target.created_at, target.id, messageId, target.type, target.author_id],
+  );
+  const rows = result.rows.map((row) => ({
+    user_id: row.user_id,
+    display_name: row.display_name,
+    has_read: row.has_read,
+    mentioned: row.mentioned,
+  }));
+  const person = (row: { user_id: string; display_name: string }) => ({
+    user_id: row.user_id,
+    display_name: row.display_name,
+  });
+  return {
+    readers: rows.filter((row) => row.has_read).map(person),
+    unread: target.type === 'closed' ? rows.filter((row) => !row.has_read).map(person) : [],
+    mentioned_readers: target.type === 'contract' ? rows.filter((row) => row.mentioned && row.has_read).map(person) : [],
+    mentioned_unread: target.type === 'contract' ? rows.filter((row) => row.mentioned && !row.has_read).map(person) : [],
+  };
 }
 
 interface Cursor {
@@ -297,7 +427,7 @@ export async function getHistory(
   if (around && (before || after)) throw errors.validation('around нельзя сочетать с другими курсорами');
   if (around) {
     if (limit < 3) throw errors.validation('Для around минимальный limit равен 3');
-    const target = await getMessageById(pool, around);
+    const target = await getMessageById(pool, around, user);
     if (target.conversation_id !== conversationId) throw errors.notFound('MESSAGE_NOT_FOUND', 'Сообщение не найдено');
     const preciseTimestamp = await pool.query<{ created_at: string }>(
       `SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
@@ -342,7 +472,7 @@ export async function getHistory(
     values,
   );
   const rows = result.rows.slice(0, limit);
-  const messages = (after ? rows : rows.reverse()).map(serializeMessage);
+  const messages = await attachReadReceipts((after ? rows : rows.reverse()).map(serializeMessage), user);
   return {
     messages,
     has_more: result.rows.length > limit,
@@ -420,7 +550,7 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
   );
   if (existing.rows[0]) {
     if (existing.rows[0].conversation_id !== conversationId) throw errors.conflict('client_message_id уже использован');
-    return getMessageById(pool, existing.rows[0].id);
+    return getMessageById(pool, existing.rows[0].id, user);
   }
 
   const contract = input.entity ? await getContract(String(input.entity.externalId ?? '')) : null;
@@ -495,8 +625,13 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
     }
     throw error;
   });
-  const message = await getMessageById(pool, created.id);
-  await broadcastConversation('message.created', conversationId, { message });
+  const message = await getMessageById(pool, created.id, user);
+  const publicMessage = { ...message };
+  delete publicMessage.read_receipts;
+  await broadcastConversation('message.created', conversationId, (userId) => ({
+    message: userId === user.id ? message : publicMessage,
+  }));
+  await broadcastReadMarker(user.id, conversationId, created.id);
   if (created.prunedMessageIds.length) {
     const snapshots = new Map<string, Promise<Record<string, unknown>>>();
     await broadcastConversation('messages.pruned', conversationId, (userId) => {
@@ -575,7 +710,9 @@ async function mutateMessage(
     }
     throw error;
   });
-  const message = await getMessageById(pool, messageId);
+  const message = await getMessageById(pool, messageId, user);
+  const publicMessage = { ...message };
+  delete publicMessage.read_receipts;
   const conversation = serializeConversation(await getConversation(user, conversationId));
   const snapshots = new Map<string, Promise<Record<string, unknown>>>([[user.id, Promise.resolve(conversation)]]);
   await broadcastConversation(remove ? 'message.deleted' : 'message.updated', conversationId, (userId) => {
@@ -584,7 +721,10 @@ async function mutateMessage(
       snapshot = getConversationSnapshot(userId, conversationId);
       snapshots.set(userId, snapshot);
     }
-    return snapshot.then((recipientConversation) => ({ message, conversation: recipientConversation }));
+    return snapshot.then((recipientConversation) => ({
+      message: userId === user.id ? message : publicMessage,
+      conversation: recipientConversation,
+    }));
   });
   return { message, conversation };
 }

@@ -17,9 +17,37 @@ export function mergeMessages(current: Message[], incoming: Message[]): Message[
   for (const message of current) map.set(message.id, message);
   for (const message of incoming) {
     const existing = map.get(message.id);
-    map.set(message.id, existing && mutationTime(existing) > mutationTime(message) ? existing : message);
+    if (existing && mutationTime(existing) > mutationTime(message)) {
+      map.set(message.id, existing);
+      continue;
+    }
+    map.set(message.id, existing?.read_receipts && !message.read_receipts
+      ? { ...message, read_receipts: existing.read_receipts }
+      : message);
   }
   return Array.from(map.values()).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+}
+
+export function applyReadMarker(
+  current: Message[],
+  conversationId: string,
+  readerId: string,
+  markerId: string,
+  markerCreatedAt: string,
+): Message[] {
+  return current.map((message) => {
+    const receipts = message.read_receipts;
+    if (message.conversation_id !== conversationId || !receipts || receipts.reader_ids.includes(readerId)) return message;
+    if (message.created_at.localeCompare(markerCreatedAt) > 0
+      || (message.created_at === markerCreatedAt && message.id.localeCompare(markerId) > 0)) return message;
+    return {
+      ...message,
+      read_receipts: {
+        ...receipts,
+        reader_ids: [...receipts.reader_ids, readerId].sort(),
+      },
+    };
+  });
 }
 
 export function rememberMessageId(seen: Set<string>, messageId: string): void {

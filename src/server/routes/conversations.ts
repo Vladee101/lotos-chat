@@ -10,6 +10,7 @@ import {
   getGeneralConversation,
   getHistory,
   listConversations,
+  listMessageReaders,
   listParticipants,
   markConversationRead,
   searchMessages,
@@ -60,6 +61,12 @@ conversationsRouter.post('/:id/participants', asyncRoute(async (req, res) => {
 conversationsRouter.get('/:id/messages/search', asyncRoute(async (req, res) => {
   const id = uuid(req.params.id, 'conversation_id');
   res.json(await searchMessages(req.user!, id, req.query.q, req.query.before, pageLimit(req.query.limit)));
+}));
+
+conversationsRouter.get('/:id/messages/:messageId/readers', asyncRoute(async (req, res) => {
+  const id = uuid(req.params.id, 'conversation_id');
+  const messageId = uuid(req.params.messageId, 'message_id');
+  res.json(await listMessageReaders(req.user!, id, messageId));
 }));
 
 conversationsRouter.get('/:id/messages', asyncRoute(async (req, res) => {

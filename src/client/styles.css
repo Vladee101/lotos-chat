@@ -175,7 +175,7 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .message-avatar { width: 29px; height: 29px; border-radius: 50%; flex: 0 0 auto; background: #d7e3dc; color: var(--green); display: grid; place-items: center; font-size: 11px; font-weight: 700; margin-top: 3px; }
 .message.own .message-avatar { background: #cbded3; }
 .message-content { min-width: 0; }
-.message-meta { display: flex; gap: 10px; align-items: baseline; margin: 0 0 5px 3px; }
+.message-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; margin: 0 0 5px 3px; }
 .message-meta strong { font-size: 11px; color: #52655e; }
 .message-meta time { color: #94a099; font-size: 10px; }
 .message.own .message-meta { justify-content: flex-end; }
@@ -185,9 +185,11 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .mention { color: var(--green); font-weight: 700; }
 .mention.current-user { padding: 1px 3px; border-radius: 4px; background: #f5dcbc; color: #734d29; }
 .edited-label { color: #94a099; font-size: 10px; }
+.read-receipt { margin-left: auto; padding: 0; border: 0; background: none; color: var(--green); font-size: 10px; line-height: 1.4; text-align: right; }
+.read-receipt:hover { text-decoration: underline; }
 .message.own .message-deleted { background: #edf1ed; border-color: #dde4df; }
 .message-deleted { color: var(--muted); font-style: italic; }
-.message-actions { display: flex; gap: 13px; margin: 5px 3px 0; }
+.message-actions { display: flex; flex-wrap: wrap; gap: 6px 13px; margin: 5px 3px 0; }
 .message.own .message-actions { justify-content: flex-end; }
 .reply-quote { width: min(440px, 100%); display: grid; gap: 3px; margin: 0 0 5px; padding: 8px 11px; border: 0; border-left: 3px solid var(--green); border-radius: 5px; background: #edf3ef; color: var(--ink); text-align: left; }
 .reply-quote:hover:not(:disabled) { background: #e1ede6; }
@@ -263,6 +265,17 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .message-search-text { color: #43544e; font-size: 13px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .message-search-open { color: var(--green); font-size: 11px; font-weight: 650; }
 .message.search-target .message-text { outline: 3px solid rgba(214, 128, 71, .35); border-color: var(--orange); }
+.receipt-details { display: grid; gap: 20px; }
+.receipt-message-preview { margin: 0; padding: 10px 12px; border-left: 3px solid var(--green); border-radius: 5px; background: #edf3ef; color: #52655e; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.receipt-section h3 { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 9px; color: #43544e; font-size: 13px; }
+.receipt-section h3 span { min-width: 22px; height: 22px; padding: 0 6px; display: inline-grid; place-items: center; border-radius: 11px; background: var(--green-soft); color: var(--green); font-size: 10px; }
+.receipt-section .field-hint { margin: -3px 0 9px; }
+.receipt-reader-list { display: grid; max-height: 220px; overflow-y: auto; }
+.receipt-reader { display: flex; align-items: center; gap: 10px; padding: 9px 2px; border-top: 1px solid #edf0ed; }
+.receipt-reader:first-child { border-top: 0; }
+.receipt-reader strong { font-size: 12px; }
+.receipt-empty { margin: 0; padding: 8px 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.receipt-details .center-state { min-height: 100px; }
 
 /* Administration */
 .admin-page { flex: 1; overflow: auto; padding: 35px max(25px, calc((100% - 1250px) / 2)); }

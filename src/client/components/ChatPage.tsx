@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type UIEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../auth';
-import { api, formatTime, openContract, type Conversation, type Contract, type Message, type MessageMention, type MessageMutation, type MessageReply, type Participant, type User } from '../api';
+import { api, formatTime, openContract, type Conversation, type Contract, type Message, type MessageMention, type MessageMutation, type MessageReaders, type MessageReply, type Participant, type User } from '../api';
 import { playMessageNotification } from '../notificationSound';
-import { clearUnchangedDraft, mergeMessages, rememberMessageId, type ComposerDraft } from './chatState';
+import { applyReadMarker, clearUnchangedDraft, mergeMessages, rememberMessageId, type ComposerDraft } from './chatState';
 import ContractSearch from './ContractSearch';
 import EmployeePicker from './EmployeePicker';
 import MentionTextarea from './MentionTextarea';
@@ -22,6 +22,19 @@ function replyPreview(reply: MessageReply): string {
   return reply.body || (reply.has_entity ? 'Карточка договора' : '');
 }
 
+function receiptSummary(message: Message, conversationType: Conversation['type']): string {
+  const receipts = message.read_receipts;
+  if (!receipts) return '';
+  const readCount = receipts.reader_ids.length;
+  if (conversationType === 'closed') {
+    return readCount ? `Прочитано: ${readCount} из ${receipts.expected_count ?? readCount}` : 'Отправлено';
+  }
+  const expectedMentions = message.mentions.filter((mention) => mention.user_id !== message.author.id);
+  const readMentions = expectedMentions.filter((mention) => receipts.reader_ids.includes(mention.user_id)).length;
+  const mentionSummary = expectedMentions.length ? ` · Из упомянутых: ${readMentions} из ${expectedMentions.length}` : '';
+  return `${readCount ? `Прочитали: ${readCount}` : 'Отправлено'}${mentionSummary}`;
+}
+
 function MessageBody({ message, userId }: { message: Message; userId?: string }) {
   const mentions = message.mentions.filter((mention) => message.body.includes(`@${mention.display_name}`));
   if (!mentions.length) return <div className="message-text">{message.body}</div>;
@@ -33,6 +46,14 @@ function MessageBody({ message, userId }: { message: Message; userId?: string })
     const mention = byToken.get(part);
     return mention ? <span className={`mention ${mention.user_id === userId ? 'current-user' : ''}`} key={index}>{part}</span> : part;
   })}</div>;
+}
+
+function ReaderList({ people, empty }: { people: MessageReaders['readers']; empty: string }) {
+  if (!people.length) return <p className="receipt-empty">{empty}</p>;
+  return <div className="receipt-reader-list">{people.map((person) => <div className="receipt-reader" key={person.user_id}>
+    <span className="avatar">{person.display_name.slice(0, 1).toUpperCase()}</span>
+    <strong>{person.display_name}</strong>
+  </div>)}</div>;
 }
 
 function updateReplyReferences(items: Message[], target: Message): Message[] {
@@ -93,6 +114,10 @@ export default function ChatPage() {
   const [callOpen, setCallOpen] = useState(false);
   const [pickerBusyId, setPickerBusyId] = useState<string | null>(null);
   const [participants, setParticipants] = useState<Participant[]>([]);
+  const [receiptTarget, setReceiptTarget] = useState<Message | null>(null);
+  const [receiptReaders, setReceiptReaders] = useState<MessageReaders | null>(null);
+  const [receiptLoading, setReceiptLoading] = useState(false);
+  const [receiptError, setReceiptError] = useState('');
   const selectedRef = useRef(selectedId);
   const currentRef = useRef(current);
   const messagesRef = useRef(messages);
@@ -109,6 +134,8 @@ export default function ChatPage() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const pendingRef = useRef<{ conversationId: string; body: string; entity?: unknown; replyToId?: string; mentionUserIds: string[]; id: string } | null>(null);
+  const receiptTargetRef = useRef(receiptTarget);
+  const receiptRequestRef = useRef(0);
 
   composerValueRef.current = composer;
   composerMentionsRef.current = composerMentions;
@@ -117,6 +144,7 @@ export default function ChatPage() {
   useEffect(() => { currentRef.current = current; }, [current]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { messageTargetRef.current = messageTarget; }, [messageTarget]);
+  useEffect(() => { receiptTargetRef.current = receiptTarget; }, [receiptTarget]);
   useEffect(() => {
     const draft = selectedId ? draftsRef.current.get(selectedId) : undefined;
     const body = draft?.body ?? '';
@@ -128,6 +156,7 @@ export default function ChatPage() {
     setComposerMentions(mentions);
     setReplyTo(null);
     setCallOpen(false);
+    closeReceiptReaders();
     return () => {
       if (!selectedId) return;
       draftsRef.current.set(selectedId, {
@@ -186,6 +215,49 @@ export default function ChatPage() {
       .then((result) => { if (selectedRef.current === conversationId) setParticipants(result.participants); })
       .catch(() => { if (selectedRef.current === conversationId) setParticipants([]); });
   }, []);
+
+  const loadReceiptReaders = useCallback(async (message: Message) => {
+    const requestId = ++receiptRequestRef.current;
+    setReceiptLoading(true);
+    setReceiptError('');
+    try {
+      const result = await api<MessageReaders>(`/conversations/${message.conversation_id}/messages/${message.id}/readers`);
+      if (receiptRequestRef.current === requestId) setReceiptReaders(result);
+    } catch (reason) {
+      if (receiptRequestRef.current === requestId) {
+        setReceiptReaders(null);
+        setReceiptError(reason instanceof Error ? reason.message : 'Не удалось загрузить список прочитавших');
+      }
+    } finally {
+      if (receiptRequestRef.current === requestId) setReceiptLoading(false);
+    }
+  }, []);
+
+  function openReceiptReaders(message: Message) {
+    receiptTargetRef.current = message;
+    setReceiptTarget(message);
+    setReceiptReaders(null);
+    void loadReceiptReaders(message);
+  }
+
+  function closeReceiptReaders() {
+    receiptRequestRef.current += 1;
+    receiptTargetRef.current = null;
+    setReceiptTarget(null);
+    setReceiptReaders(null);
+    setReceiptLoading(false);
+    setReceiptError('');
+  }
+
+  const applyReadEvent = useCallback((data: { conversation_id: string; reader_id: string; message_id: string; message_created_at: string }) => {
+    setMessages((items) => applyReadMarker(items, data.conversation_id, data.reader_id, data.message_id, data.message_created_at));
+    const target = receiptTargetRef.current;
+    if (!target || target.conversation_id !== data.conversation_id) return;
+    if (target.created_at.localeCompare(data.message_created_at) < 0
+      || (target.created_at === data.message_created_at && target.id.localeCompare(data.message_id) <= 0)) {
+      void loadReceiptReaders(target);
+    }
+  }, [loadReceiptReaders]);
 
   const receiveMessage = useCallback((message: Message) => {
     const isLoaded = messagesRef.current.some((item) => item.id === message.id);
@@ -388,6 +460,7 @@ export default function ChatPage() {
         try {
           const data = JSON.parse(event.data);
           if (data.event === 'message.created') receiveMessage(data.message);
+          if (data.event === 'message.read') applyReadEvent(data);
           if (data.event === 'message.updated' || data.event === 'message.deleted') {
             applyMessageMutation({ message: data.message, conversation: data.conversation });
           }
@@ -427,7 +500,7 @@ export default function ChatPage() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [receiveMessage, applyMessageMutation, applyMessagesPruned, loadParticipants, navigate]);
+  }, [receiveMessage, applyReadEvent, applyMessageMutation, applyMessagesPruned, loadParticipants, navigate]);
 
   async function sendMessage(body: string, entity?: { external_id: string }): Promise<void> {
     const normalized = body.trim();
@@ -709,6 +782,9 @@ export default function ChatPage() {
             const own = message.author.id === user?.id;
             const mentioned = message.mentions.some((mention) => mention.user_id === user?.id);
             const editing = editingId === message.id;
+            const canViewReceipts = !message.deleted_at && displayCurrent?.type !== 'general'
+              && (own || user?.role === 'admin');
+            const showActions = !editing && ((supportsDiscussion && canSend) || canViewReceipts || (own && canSend));
             return <article id={`message-${message.id}`} className={`message ${own ? 'own' : ''} ${mentioned ? 'mentioned' : ''} ${message.deleted_at ? 'deleted' : ''} ${highlightedMessageId === message.id ? 'search-target' : ''}`} key={message.id}>
               <div className="message-avatar">{message.author.display_name.slice(0, 1).toUpperCase()}</div>
               <div className="message-content">
@@ -716,6 +792,7 @@ export default function ChatPage() {
                   <strong>{message.author.display_name}</strong>
                   <time>{formatTime(message.created_at)}</time>
                   {message.edited_at && !message.deleted_at && <span className="edited-label">изменено</span>}
+                  {own && canViewReceipts && message.read_receipts && <button type="button" className="read-receipt" onClick={() => openReceiptReaders(message)}>{receiptSummary(message, displayCurrent!.type)}</button>}
                 </div>
                 {message.deleted_at ? <div className="message-text message-deleted">Сообщение удалено</div> : <>
                   {message.reply_to && <button type="button" className={`reply-quote ${message.reply_to.unavailable ? 'unavailable' : ''}`} disabled={message.reply_to.unavailable} onClick={() => openReply(message.reply_to!)} aria-label="Перейти к исходному сообщению">
@@ -734,10 +811,11 @@ export default function ChatPage() {
                     </div>
                   </form> : message.body && <MessageBody message={message} userId={user?.id} />}
                   {message.entity && <div className="contract-card"><div className="contract-card-top"><span className="contract-source">КАРТОЧКА B+</span><span>ID {message.entity.external_id}</span></div><strong>{message.entity.display_number || 'Договор'}</strong><p>{message.entity.display_title}</p><div className="contract-card-actions"><button className="button button-secondary" onClick={() => openExternal(message.entity!.external_id)}>Открыть договор ↗</button><button className="button button-primary" onClick={() => openChat({ id: message.entity!.external_id, number: message.entity!.display_number, clientName: message.entity!.display_title })}>Чат договора</button></div></div>}
-                  {(own || supportsDiscussion) && !editing && canSend && <div className="message-actions">
-                    {supportsDiscussion && <button className="text-button" onClick={() => startReply(message)}>Ответить</button>}
-                    {own && <button className="text-button" onClick={() => startEditing(message)}>Изменить</button>}
-                    {own && <button className="text-button danger" onClick={() => setDeleteTarget(message)}>Удалить</button>}
+                  {showActions && <div className="message-actions">
+                    {supportsDiscussion && canSend && <button className="text-button" onClick={() => startReply(message)}>Ответить</button>}
+                    {canViewReceipts && <button className="text-button" onClick={() => openReceiptReaders(message)}>Кто прочитал</button>}
+                    {own && canSend && <button className="text-button" onClick={() => startEditing(message)}>Изменить</button>}
+                    {own && canSend && <button className="text-button danger" onClick={() => setDeleteTarget(message)}>Удалить</button>}
                   </div>}
                 </>}
               </div>
@@ -764,6 +842,28 @@ export default function ChatPage() {
           <button className="button button-secondary" disabled={deleting} onClick={() => setDeleteTarget(null)}>Отмена</button>
           <button className="button button-danger" disabled={deleting} onClick={() => void confirmDelete()}>{deleting ? 'Удаляем…' : 'Удалить'}</button>
         </div>
+      </div>
+    </Modal>}
+    {receiptTarget && <Modal title="Кто прочитал" onClose={closeReceiptReaders}>
+      <div className="modal-body receipt-details">
+        <p className="receipt-message-preview">{messagePreview(receiptTarget)}</p>
+        {receiptLoading && <div className="center-state"><span className="loader" />Загружаем список…</div>}
+        {receiptError && <div className="alert alert-error">{receiptError}</div>}
+        {receiptReaders && <>
+          <section className="receipt-section">
+            <h3>Прочитали <span>{receiptReaders.readers.length}</span></h3>
+            <ReaderList people={receiptReaders.readers} empty="Пока никто не прочитал это сообщение." />
+          </section>
+          {displayCurrent?.type === 'closed' && <section className="receipt-section">
+            <h3>Не прочитали <span>{receiptReaders.unread.length}</span></h3>
+            <ReaderList people={receiptReaders.unread} empty="Все участники прочитали сообщение." />
+          </section>}
+          {displayCurrent?.type === 'contract' && (receiptReaders.mentioned_readers.length > 0 || receiptReaders.mentioned_unread.length > 0) && <section className="receipt-section">
+            <h3>Упомянутые сотрудники</h3>
+            <p className="field-hint">Прочитали: {receiptReaders.mentioned_readers.length} из {receiptReaders.mentioned_readers.length + receiptReaders.mentioned_unread.length}</p>
+            <ReaderList people={receiptReaders.mentioned_unread} empty="Все упомянутые сотрудники прочитали сообщение." />
+          </section>}
+        </>}
       </div>
     </Modal>}
     {messageSearchOpen && displayCurrent && <MessageSearch conversationId={displayCurrent.id} conversationTitle={displayCurrent.title} onClose={() => setMessageSearchOpen(false)} onSelect={openMessageResult} />}

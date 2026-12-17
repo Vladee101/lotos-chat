@@ -55,6 +55,23 @@ export interface MessageReply {
   unavailable: boolean;
 }
 
+export interface MessageReadReceipts {
+  reader_ids: string[];
+  expected_count: number | null;
+}
+
+export interface MessageReader {
+  user_id: string;
+  display_name: string;
+}
+
+export interface MessageReaders {
+  readers: MessageReader[];
+  unread: MessageReader[];
+  mentioned_readers: MessageReader[];
+  mentioned_unread: MessageReader[];
+}
+
 export interface Message {
   id: string;
   conversation_id: string;
@@ -66,6 +83,7 @@ export interface Message {
   author: { id: string; display_name: string };
   reply_to: MessageReply | null;
   mentions: MessageMention[];
+  read_receipts?: MessageReadReceipts;
   entity?: {
     external_id: string;
     display_number: string;

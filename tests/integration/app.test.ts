@@ -281,6 +281,100 @@ test('непрочитанные сообщения учитываются дл�
   assert.equal(employeeAfterOwn.body.conversation.unread_count, 1);
 });
 
+test('закрытый чат показывает автору прочитавших и ожидающих участников через API и realtime', async () => {
+  const opened = await employeeAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ participant_id: colleagueId, title: 'Отметки прочтения' });
+  assert.equal(opened.status, 201);
+  const conversationId = opened.body.conversation.id as string;
+  const sent = await employeeAgent.post(`/api/v1/conversations/${conversationId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Подтвердите получение', client_message_id: 'closed-receipt-message-1' });
+  assert.equal(sent.status, 201);
+  const messageId = sent.body.message.id as string;
+  assert.deepEqual(sent.body.message.read_receipts, { reader_ids: [], expected_count: 1 });
+
+  const colleagueHistory = await colleagueAgent.get(`/api/v1/conversations/${conversationId}/messages`);
+  assert.equal(colleagueHistory.body.messages[0].read_receipts, undefined);
+  assert.equal((await colleagueAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`)).status, 403);
+  const outsiderSession = await createSession(passwordUserId);
+  const outsiderAgent = request.agent(server);
+  outsiderAgent.set('Cookie', `lotos_session=${outsiderSession.token}`);
+  assert.equal((await outsiderAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`)).status, 404);
+
+  const adminRead = await adminAgent.post(`/api/v1/conversations/${conversationId}/read`)
+    .set('X-CSRF-Token', adminCsrf).send({ message_id: messageId });
+  assert.equal(adminRead.status, 200);
+  const adminView = await adminAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`);
+  assert.equal(adminView.status, 200);
+  assert.deepEqual(adminView.body.readers, []);
+  assert.deepEqual(adminView.body.unread.map((person: { user_id: string }) => person.user_id), [colleagueId]);
+
+  const employeeSession = await createSession(employeeId);
+  const socket = await openRealtime(`lotos_session=${employeeSession.token}`);
+  const readEventPromise = waitForRealtime<{
+    event: string;
+    conversation_id: string;
+    reader_id: string;
+    message_id: string;
+    message_created_at: string;
+  }>(socket, (payload) => payload.event === 'message.read' && payload.message_id === messageId);
+  const read = await colleagueAgent.post(`/api/v1/conversations/${conversationId}/read`)
+    .set('X-CSRF-Token', colleagueCsrf).send({ message_id: messageId });
+  assert.equal(read.status, 200);
+  const readEvent = await readEventPromise;
+  assert.equal(readEvent.conversation_id, conversationId);
+  assert.equal(readEvent.reader_id, colleagueId);
+  assert.ok(readEvent.message_created_at);
+
+  const details = await employeeAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`);
+  assert.deepEqual(details.body.readers.map((person: { user_id: string }) => person.user_id), [colleagueId]);
+  assert.deepEqual(details.body.unread, []);
+  const history = await employeeAgent.get(`/api/v1/conversations/${conversationId}/messages`);
+  assert.deepEqual(history.body.messages[0].read_receipts, { reader_ids: [colleagueId], expected_count: 1 });
+  await new Promise<void>((resolve) => {
+    socket.once('close', () => resolve());
+    socket.close();
+  });
+});
+
+test('чат договора считает всех прочитавших и отдельно упомянутых сотрудников', async () => {
+  const opened = await employeeAgent.post('/api/v1/integrations/bplus/contracts/1002/chat')
+    .set('X-CSRF-Token', employeeCsrf).send();
+  const conversationId = opened.body.conversation_id as string;
+  const sent = await employeeAgent.post(`/api/v1/conversations/${conversationId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({
+      body: '@Коллега, проверьте условия',
+      client_message_id: 'contract-receipt-message-1',
+      mention_user_ids: [colleagueId],
+    });
+  assert.equal(sent.status, 201);
+  const messageId = sent.body.message.id as string;
+  assert.deepEqual(sent.body.message.read_receipts, { reader_ids: [], expected_count: null });
+  const initial = await employeeAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`);
+  assert.deepEqual(initial.body.mentioned_unread.map((person: { user_id: string }) => person.user_id), [colleagueId]);
+  assert.equal((await colleagueAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`)).status, 403);
+
+  assert.equal((await adminAgent.post(`/api/v1/conversations/${conversationId}/read`)
+    .set('X-CSRF-Token', adminCsrf).send({ message_id: messageId })).status, 200);
+  assert.equal((await colleagueAgent.post(`/api/v1/conversations/${conversationId}/read`)
+    .set('X-CSRF-Token', colleagueCsrf).send({ message_id: messageId })).status, 200);
+  const details = await adminAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`);
+  assert.equal(details.status, 200);
+  assert.deepEqual(new Set(details.body.readers.map((person: { user_id: string }) => person.user_id)), new Set([adminId, colleagueId]));
+  assert.deepEqual(details.body.unread, []);
+  assert.deepEqual(details.body.mentioned_readers.map((person: { user_id: string }) => person.user_id), [colleagueId]);
+  assert.deepEqual(details.body.mentioned_unread, []);
+  const history = await employeeAgent.get(`/api/v1/conversations/${conversationId}/messages?limit=1`);
+  assert.deepEqual(new Set(history.body.messages[0].read_receipts.reader_ids), new Set([adminId, colleagueId]));
+  assert.equal(history.body.messages[0].read_receipts.expected_count, null);
+
+  const generalMessage = await pool.query<{ id: string }>('SELECT id FROM messages WHERE conversation_id = $1 LIMIT 1', [generalId]);
+  const unsupported = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages/${generalMessage.rows[0].id}/readers`);
+  assert.equal(unsupported.status, 422);
+});
+
 test('валидация сообщений и курсоров не приводит к внутренним ошибкам', async () => {
   for (const payload of [
     { body: '', client_message_id: 'empty-message-1' },
