@@ -330,6 +330,9 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .employee-list { max-height: 340px; overflow-y: auto; margin-top: 4px; }
 .employee-item { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); padding: 13px 2px; }
 .employee-item:first-child { border-top: 0; }
+.employee-item input[type="checkbox"] { width: 21px; height: 21px; accent-color: var(--green); cursor: pointer; flex-shrink: 0; }
+.employee-item:has(input:checked) { background: #edf6f2; }
+.invite-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
 .employee-copy { flex: 1; min-width: 0; display: grid; gap: 3px; }
 .employee-copy strong { font-size: 14px; }
 .employee-copy small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }

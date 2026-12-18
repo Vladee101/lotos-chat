@@ -868,9 +868,10 @@ export async function listParticipants(user: AuthUser, conversationId: string): 
 export async function addParticipant(
   user: AuthUser,
   conversationId: string,
-  inputUserId: unknown,
+  inputUserIds: unknown,
 ): Promise<{ participants: Record<string, unknown>[] }> {
-  const newUserId = uuid(inputUserId, 'user_id');
+  if (!Array.isArray(inputUserIds) || !inputUserIds.length) throw errors.validation('Выберите сотрудников');
+  const ids = [...new Set(inputUserIds.map((id) => uuid(id, 'user_ids').toLowerCase()))];
   await withTransaction(async (client) => {
     const conversationResult = await client.query(
       'SELECT * FROM conversations WHERE id = $1 FOR UPDATE',
@@ -890,16 +891,16 @@ export async function addParticipant(
     if (conversation.access_type !== 'participants' || !participant) throw errors.access();
     if (conversation.archived_at) throw errors.conflict('Чат переведён в архив. Приглашение недоступно');
     const target = await client.query<{ is_active: boolean }>(
-      'SELECT is_active FROM users WHERE id = $1',
-      [newUserId],
+      'SELECT is_active FROM users WHERE id = ANY($1::uuid[]) ORDER BY id FOR SHARE',
+      [ids],
     );
-    if (!target.rows[0]) throw errors.notFound('USER_NOT_FOUND', 'Пользователь не найден');
-    if (!target.rows[0].is_active) throw errors.validation('Пригласить можно только активного сотрудника');
+    if (target.rows.length !== ids.length) throw errors.notFound('USER_NOT_FOUND', 'Пользователь не найден');
+    if (target.rows.some(row => !row.is_active)) throw errors.validation('Пригласить можно только активных сотрудников');
     try {
       await client.query(
         `INSERT INTO conversation_participants (conversation_id, user_id, member_role)
-         VALUES ($1, $2, 'member')`,
-        [conversationId, newUserId],
+         SELECT $1, unnest($2::uuid[]), 'member'`,
+        [conversationId, ids],
       );
     } catch (error) {
       if ((error as { code?: string }).code === '23505') throw errors.conflict('Сотрудник уже участник чата');
@@ -907,7 +908,9 @@ export async function addParticipant(
     }
   });
   const participants = await listParticipants(user, conversationId);
-  broadcastUser('conversation.created', newUserId, { conversation: await getConversationSnapshot(newUserId, conversationId) });
+  await Promise.all(ids.map(async id => {
+    broadcastUser('conversation.created', id, { conversation: await getConversationSnapshot(id, conversationId) });
+  }));
   await broadcastConversation('participants.updated', conversationId, { participants });
   return { participants };
 }

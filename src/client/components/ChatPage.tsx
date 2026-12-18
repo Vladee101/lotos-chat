@@ -156,6 +156,7 @@ export default function ChatPage() {
     setComposerMentions(mentions);
     setReplyTo(null);
     setCallOpen(false);
+    setInviteOpen(false);
     closeReceiptReaders();
     return () => {
       if (!selectedId) return;
@@ -644,19 +645,18 @@ export default function ChatPage() {
     } finally { setPickerBusyId(null); }
   }
 
-  async function inviteEmployee(employee: User) {
+  async function inviteEmployees(ids: string[]) {
     if (!selectedId) return;
-    setPickerBusyId(employee.id);
+    setPickerBusyId('invite');
     setError('');
     try {
       const result = await api<{ participants: Participant[] }>(`/conversations/${selectedId}/participants`, {
         method: 'POST',
-        body: JSON.stringify({ user_id: employee.id }),
+        body: JSON.stringify({ user_ids: ids }),
       });
+      if (selectedRef.current !== selectedId) return;
       setParticipants(result.participants);
       setInviteOpen(false);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Не удалось пригласить сотрудника');
     } finally { setPickerBusyId(null); }
   }
 
@@ -886,6 +886,6 @@ export default function ChatPage() {
     {contractSearchOpen && <ContractSearch allowCard={displayCurrent?.type === 'general'} onClose={() => setContractSearchOpen(false)} onOpenChat={openChat} onSendCard={async (contract) => { await sendMessage('', { external_id: contract.id }); }} />}
     {pickerOpen && <EmployeePicker title="Новый закрытый чат" actionLabel="Создать чат" busyLabel="Создаём…" allowTitle busy={pickerBusyId} excludeUserIds={user ? [user.id] : []} onClose={() => setPickerOpen(false)} onPick={createClosedChat} />}
     {callOpen && <EmployeePicker title="Позвать в обсуждение" actionLabel="Позвать" busyLabel="Добавляем…" availableEmployees={participantEmployees} hint="Выберите уже приглашённого участника. Сотрудник будет упомянут в сообщении; допишите контекст и отправьте его в чат договора." busy={pickerBusyId} excludeUserIds={[...(user ? [user.id] : []), ...composerMentions.map((mention) => mention.user_id)]} onClose={() => setCallOpen(false)} onPick={callEmployee} />}
-    {inviteOpen && <EmployeePicker title="Пригласить в чат" actionLabel="Пригласить" busyLabel="Приглашаем…" busy={pickerBusyId} excludeUserIds={participants.map((item) => item.user_id)} onClose={() => setInviteOpen(false)} onPick={(employee) => inviteEmployee(employee)} />}
+    {inviteOpen && <EmployeePicker title="Пригласить в чат" actionLabel="Пригласить" busyLabel="Приглашаем…" hint="Отметьте одного или нескольких сотрудников. Выбор сохраняется при поиске." busy={pickerBusyId} excludeUserIds={participants.map((item) => item.user_id)} onClose={() => setInviteOpen(false)} onPickMany={inviteEmployees} />}
   </Shell>;
 }

@@ -54,7 +54,7 @@ conversationsRouter.get('/:id/participants', asyncRoute(async (req, res) => {
 
 conversationsRouter.post('/:id/participants', asyncRoute(async (req, res) => {
   const id = uuid(req.params.id, 'conversation_id');
-  const result = await addParticipant(req.user!, id, req.body?.user_id);
+  const result = await addParticipant(req.user!, id, req.body?.user_ids === undefined ? [req.body?.user_id] : req.body.user_ids);
   res.status(201).json(result);
 }));
 

@@ -478,8 +478,9 @@ test('чат договора скрыт от посторонних, а при�
     .send({ body: '@Коллега', client_message_id: 'private-contract-mention-1', mention_user_ids: [colleagueId] });
   assert.equal(outsiderMention.status, 422);
   const invited = await employeeAgent.post(`/api/v1/conversations/${conversationId}/participants`)
-    .set('X-CSRF-Token', employeeCsrf).send({ user_id: colleagueId });
+    .set('X-CSRF-Token', employeeCsrf).send({ user_ids: [colleagueId, adminId] });
   assert.equal(invited.status, 201);
+  assert.ok(invited.body.participants.some((item: { user_id: string }) => item.user_id === adminId));
   assert.ok(invited.body.participants.every((item: { login: string; is_active: boolean }) => item.login && item.is_active));
   assert.equal((await colleagueAgent.get(`/api/v1/conversations/${conversationId}`)).body.conversation.is_participant, true);
   const participantSend = await colleagueAgent.post(`/api/v1/conversations/${conversationId}/messages`)
@@ -1081,6 +1082,19 @@ test('администрирование, защита последнего ад
   const audit = await adminAgent.get('/api/v1/admin/audit-log');
   assert.equal(audit.status, 200);
   assert.ok(audit.body.entries.some((entry: { action: string }) => entry.action === 'admin.user_updated'));
+});
+
+test('групповое приглашение в закрытый чат атомарно и исключает дубли', async () => {
+  const created = await employeeAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', employeeCsrf).send({ participant_id: colleagueId, title: 'Группа' });
+  const invite = (user_ids: string[]) => employeeAgent.post(`/api/v1/conversations/${created.body.conversation.id}/participants`)
+    .set('X-CSRF-Token', employeeCsrf).send({ user_ids });
+  assert.equal((await invite([])).status, 422);
+  assert.equal((await invite([adminId, blockedUserId])).status, 422);
+  assert.equal((await invite([adminId, colleagueId])).status, 409);
+  const result = await invite([adminId, passwordUserId, adminId]);
+  assert.equal(result.status, 201);
+  assert.equal(result.body.participants.length, 4);
 });
 
 test('каталог сотрудников содержит только активных и доступен каждому сотруднику', async () => {
