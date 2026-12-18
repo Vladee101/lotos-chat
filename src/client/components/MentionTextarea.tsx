@@ -7,6 +7,7 @@ interface MentionTextareaProps {
   mentions: MessageMention[];
   onMentionsChange: (mentions: MessageMention[]) => void;
   enabled?: boolean;
+  availableEmployees?: User[];
   inputRef?: RefObject<HTMLTextAreaElement | null>;
   disabled?: boolean;
   autoFocus?: boolean;
@@ -22,6 +23,7 @@ export default function MentionTextarea({
   mentions,
   onMentionsChange,
   enabled = true,
+  availableEmployees,
   inputRef,
   disabled,
   autoFocus,
@@ -43,9 +45,17 @@ export default function MentionTextarea({
 
   useEffect(() => {
     if (!open) return;
+    setError('');
+    if (availableEmployees) {
+      const normalized = query.trim().toLowerCase();
+      setEmployees(availableEmployees.filter((employee) => employee.is_active !== false
+        && (!normalized || employee.display_name.toLowerCase().includes(normalized) || employee.login.toLowerCase().includes(normalized))));
+      setActiveIndex(0);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
-    setError('');
     api<{ users: User[] }>(`/users?q=${encodeURIComponent(query)}`)
       .then((result) => {
         if (!cancelled) {
@@ -58,7 +68,7 @@ export default function MentionTextarea({
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [open, query]);
+  }, [open, query, availableEmployees]);
 
   function update(nextValue: string, nextCaret: number) {
     onChange(nextValue);

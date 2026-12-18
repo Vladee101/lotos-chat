@@ -82,13 +82,13 @@ async function attachReadReceipts(
          WHERE cr.conversation_id = m.conversation_id
            AND cr.user_id <> m.author_id
            AND (read_message.created_at, read_message.id) >= (m.created_at, m.id)
-           AND (c.type <> 'closed' OR EXISTS (
+           AND (c.access_type <> 'participants' OR EXISTS (
              SELECT 1 FROM conversation_participants reader_participant
              WHERE reader_participant.conversation_id = m.conversation_id
                AND reader_participant.user_id = cr.user_id
            ))
        ), '[]'::json) AS reader_ids,
-       CASE WHEN c.type = 'closed' THEN (
+       CASE WHEN c.access_type = 'participants' THEN (
          SELECT count(*)::integer FROM conversation_participants expected_participant
          WHERE expected_participant.conversation_id = m.conversation_id
            AND expected_participant.user_id <> m.author_id
@@ -255,8 +255,8 @@ async function saveReadMarker(db: DbClient, userId: string, conversationId: stri
 }
 
 async function broadcastReadMarker(userId: string, conversationId: string, messageId: string): Promise<void> {
-  const result = await pool.query<{ created_at: Date; type: string; participant: boolean }>(
-    `SELECT m.created_at, c.type,
+  const result = await pool.query<{ created_at: Date; type: string; access_type: string; participant: boolean }>(
+    `SELECT m.created_at, c.type, c.access_type,
        EXISTS(SELECT 1 FROM conversation_participants cp
               WHERE cp.conversation_id = c.id AND cp.user_id = $2) AS participant
      FROM messages m JOIN conversations c ON c.id = m.conversation_id
@@ -264,7 +264,7 @@ async function broadcastReadMarker(userId: string, conversationId: string, messa
     [messageId, userId, conversationId],
   );
   const marker = result.rows[0];
-  if (!marker || marker.type === 'general' || (marker.type === 'closed' && !marker.participant)) return;
+  if (!marker || marker.type === 'general' || (marker.access_type === 'participants' && !marker.participant)) return;
   await broadcastConversation('message.read', conversationId, {
     reader_id: userId,
     message_id: messageId,
@@ -290,8 +290,8 @@ export async function listMessageReaders(
   messageId: string,
 ): Promise<Record<string, unknown>> {
   await getConversation(user, conversationId);
-  const targetResult = await pool.query<{ id: string; author_id: string; created_at: Date; type: string; deleted_at: Date | null }>(
-    `SELECT m.id, m.author_id, m.created_at, m.deleted_at, c.type
+  const targetResult = await pool.query<{ id: string; author_id: string; created_at: Date; type: string; access_type: string; deleted_at: Date | null }>(
+    `SELECT m.id, m.author_id, m.created_at, m.deleted_at, c.type, c.access_type
      FROM messages m JOIN conversations c ON c.id = m.conversation_id
      WHERE m.id = $1 AND m.conversation_id = $2`,
     [messageId, conversationId],
@@ -318,13 +318,13 @@ export async function listMessageReaders(
        LEFT JOIN messages read_message ON read_message.id = cr.last_read_message_id
        LEFT JOIN conversation_participants participant
          ON participant.user_id = u.id AND participant.conversation_id = $1
-       WHERE u.id <> $6
+       WHERE u.id <> $7
      )
      SELECT user_id, display_name, has_read, mentioned FROM status
-     WHERE ($5 = 'closed' AND participant)
-        OR ($5 = 'contract' AND (has_read OR mentioned))
+     WHERE ($5 = 'participants' AND participant)
+        OR ($5 = 'all_employees' AND $6 = 'contract' AND (has_read OR mentioned))
      ORDER BY display_name, user_id`,
-    [conversationId, target.created_at, target.id, messageId, target.type, target.author_id],
+    [conversationId, target.created_at, target.id, messageId, target.access_type, target.type, target.author_id],
   );
   const rows = result.rows.map((row) => ({
     user_id: row.user_id,
@@ -338,7 +338,7 @@ export async function listMessageReaders(
   });
   return {
     readers: rows.filter((row) => row.has_read).map(person),
-    unread: target.type === 'closed' ? rows.filter((row) => !row.has_read).map(person) : [],
+    unread: target.access_type === 'participants' ? rows.filter((row) => !row.has_read).map(person) : [],
     mentioned_readers: target.type === 'contract' ? rows.filter((row) => row.mentioned && row.has_read).map(person) : [],
     mentioned_unread: target.type === 'contract' ? rows.filter((row) => row.mentioned && !row.has_read).map(person) : [],
   };
@@ -508,20 +508,28 @@ async function replaceMentions(
   messageId: string,
   body: string,
   ids: string[],
+  conversation: { id: string; type: string; access_type: string },
   existing: ExistingMention[] = [],
 ): Promise<void> {
   await db.query('DELETE FROM message_mentions WHERE message_id = $1', [messageId]);
   if (!ids.length) return;
   const previous = new Map(existing.map((mention) => [mention.user_id, mention.display_name]));
-  const users = await db.query<{ id: string; display_name: string; is_active: boolean }>(
-    'SELECT id, display_name, is_active FROM users WHERE id = ANY($1::uuid[])',
-    [ids],
+  const users = await db.query<{ id: string; display_name: string; is_active: boolean; participant: boolean }>(
+    `SELECT id, display_name, is_active,
+       EXISTS(SELECT 1 FROM conversation_participants cp
+              WHERE cp.conversation_id = $2 AND cp.user_id = users.id) AS participant
+     FROM users WHERE id = ANY($1::uuid[])`,
+    [ids, conversation.id],
   );
   const byId = new Map(users.rows.map((row) => [row.id, row]));
+  const participantsOnly = conversation.type === 'contract' && conversation.access_type === 'participants';
   for (const id of ids) {
     const mentionedUser = byId.get(id);
     if (!mentionedUser || (!mentionedUser.is_active && !previous.has(id))) {
       throw errors.validation('Упомянуть можно только активного сотрудника');
+    }
+    if (participantsOnly && !mentionedUser.participant && !previous.has(id)) {
+      throw errors.validation('В закрытом чате договора можно упоминать только его участников');
     }
     const displayName = previous.get(id) ?? mentionedUser.display_name;
     if (!body.includes(`@${displayName}`)) continue;
@@ -586,7 +594,7 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
       [conversationId, user.id, body, clientMessageId, replyToId],
     );
     const id = inserted.rows[0].id;
-    await replaceMentions(client, id, body, mentionIds);
+    await replaceMentions(client, id, body, mentionIds, conversation);
     if (contract) {
       await client.query(
         `INSERT INTO message_entity_links
@@ -702,7 +710,7 @@ async function mutateMessage(
     const mentionIds = inputMentionIds === undefined
       ? existingMentions.rows.map((mention) => mention.user_id) : messageMentionIds(inputMentionIds);
     if (mentionIds.length && conversation.type === 'closed') throw errors.validation('Упоминания доступны только в общем чате и чатах договоров');
-    await replaceMentions(client, messageId, body, mentionIds, existingMentions.rows);
+    await replaceMentions(client, messageId, body, mentionIds, conversation, existingMentions.rows);
     await client.query('UPDATE messages SET body = $1, edited_at = now() WHERE id = $2', [body, messageId]);
   }).catch((error) => {
     if (error instanceof Error && error.message === 'ARCHIVED') {
@@ -760,10 +768,15 @@ export async function findOrCreateContractChat(user: AuthUser, externalId: strin
     const conversationId = await withTransaction(async (client) => {
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO conversations (type, access_type, title, created_by)
-         VALUES ('contract', 'all_employees', $1, $2) RETURNING id`,
+         VALUES ('contract', 'participants', $1, $2) RETURNING id`,
         [`Договор ${contract.number || externalId}`, user.id],
       );
       const id = inserted.rows[0].id;
+      await client.query(
+        `INSERT INTO conversation_participants (conversation_id, user_id, member_role)
+         VALUES ($1, $2, 'owner')`,
+        [id, user.id],
+      );
       await client.query(
         `INSERT INTO contract_chats
            (conversation_id, source, external_contract_id, contract_number, client_name_snapshot)
@@ -773,7 +786,15 @@ export async function findOrCreateContractChat(user: AuthUser, externalId: strin
       return id;
     });
     const conversation = serializeConversation(await getConversation(user, conversationId));
-    await broadcastConversation('conversation.created', conversationId, { conversation });
+    const snapshots = new Map<string, Promise<Record<string, unknown>>>();
+    await broadcastConversation('conversation.created', conversationId, (userId) => {
+      let snapshot = snapshots.get(userId);
+      if (!snapshot) {
+        snapshot = getConversationSnapshot(userId, conversationId);
+        snapshots.set(userId, snapshot);
+      }
+      return snapshot.then((current) => ({ conversation: current }));
+    });
     return conversation;
   } catch (error) {
     if ((error as { code?: string }).code !== '23505') throw error;
@@ -827,7 +848,7 @@ export async function createClosedChat(
 export async function listParticipants(user: AuthUser, conversationId: string): Promise<Record<string, unknown>[]> {
   await getConversation(user, conversationId);
   const result = await pool.query(
-    `SELECT cp.user_id, cp.member_role, cp.created_at, u.display_name, u.role
+    `SELECT cp.user_id, cp.member_role, cp.created_at, u.display_name, u.login, u.role, u.is_active
      FROM conversation_participants cp JOIN users u ON u.id = cp.user_id
      WHERE cp.conversation_id = $1
      ORDER BY cp.created_at, u.display_name, cp.user_id`,
@@ -836,7 +857,9 @@ export async function listParticipants(user: AuthUser, conversationId: string): 
   return result.rows.map((row) => ({
     user_id: row.user_id,
     display_name: row.display_name,
+    login: row.login,
     role: row.role,
+    is_active: row.is_active,
     member_role: row.member_role,
     created_at: iso(row.created_at),
   }));
@@ -865,6 +888,7 @@ export async function addParticipant(
       throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
     }
     if (conversation.access_type !== 'participants' || !participant) throw errors.access();
+    if (conversation.archived_at) throw errors.conflict('Чат переведён в архив. Приглашение недоступно');
     const target = await client.query<{ is_active: boolean }>(
       'SELECT is_active FROM users WHERE id = $1',
       [newUserId],

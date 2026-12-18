@@ -20,7 +20,7 @@ test('только активный администратор управляе�
   assert.equal(canManageUsers(), false);
 });
 
-test('все активные сотрудники видят общие чаты и чаты договоров MVP', () => {
+test('все активные сотрудники видят общий чат', () => {
   assert.equal(canViewConversation(employee, { accessType: 'all_employees' }), true);
   assert.equal(canViewConversation({ ...employee, isActive: false }, { accessType: 'all_employees' }), false);
 });

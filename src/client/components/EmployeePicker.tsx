@@ -2,31 +2,38 @@ import { useEffect, useState } from 'react';
 import { api, type User } from '../api';
 import Modal from './Modal';
 
-export default function EmployeePicker({ title, actionLabel, busyLabel, allowTitle = false, busy, excludeUserIds = [], hint = 'В каталоге только активные сотрудники. Выберите того, кого нужно пригласить в закрытый чат.', onClose, onPick }: {
+export default function EmployeePicker({ title, actionLabel, busyLabel, allowTitle = false, busy, excludeUserIds = [], availableEmployees, hint = 'В каталоге только активные сотрудники. Выберите того, кого нужно пригласить в закрытый чат.', onClose, onPick }: {
   title: string;
   actionLabel: string;
   busyLabel: string;
   allowTitle?: boolean;
   busy: string | null;
   excludeUserIds?: string[];
+  availableEmployees?: User[];
   hint?: string;
   onClose: () => void;
   onPick: (employee: User, chatTitle: string) => Promise<void>;
 }) {
   const [query, setQuery] = useState('');
   const [chatTitle, setChatTitle] = useState('');
-  const [employees, setEmployees] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [employees, setEmployees] = useState<User[]>(availableEmployees ?? []);
+  const [loading, setLoading] = useState(!availableEmployees);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (availableEmployees) {
+      setEmployees(availableEmployees);
+      setLoading(false);
+      setError('');
+      return;
+    }
     let cancelled = false;
     api<{ users: User[] }>('/users')
       .then((result) => { if (!cancelled) setEmployees(result.users); })
       .catch((reason) => { if (!cancelled) setError(reason instanceof Error ? reason.message : 'Не удалось загрузить каталог сотрудников'); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, []);
+  }, [availableEmployees]);
 
   const excluded = new Set(excludeUserIds);
   const normalized = query.trim().toLowerCase();

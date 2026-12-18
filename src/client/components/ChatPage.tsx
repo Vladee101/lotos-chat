@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type UIEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type UIEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../auth';
 import { api, formatTime, openContract, type Conversation, type Contract, type Message, type MessageMention, type MessageMutation, type MessageReaders, type MessageReply, type Participant, type User } from '../api';
@@ -22,12 +22,12 @@ function replyPreview(reply: MessageReply): string {
   return reply.body || (reply.has_entity ? 'Карточка договора' : '');
 }
 
-function receiptSummary(message: Message, conversationType: Conversation['type']): string {
+function receiptSummary(message: Message): string {
   const receipts = message.read_receipts;
   if (!receipts) return '';
   const readCount = receipts.reader_ids.length;
-  if (conversationType === 'closed') {
-    return readCount ? `Прочитано: ${readCount} из ${receipts.expected_count ?? readCount}` : 'Отправлено';
+  if (receipts.expected_count !== null) {
+    return readCount ? `Прочитано: ${readCount} из ${receipts.expected_count}` : 'Отправлено';
   }
   const expectedMentions = message.mentions.filter((mention) => mention.user_id !== message.author.id);
   const readMentions = expectedMentions.filter((mention) => receipts.reader_ids.includes(mention.user_id)).length;
@@ -387,7 +387,7 @@ export default function ChatPage() {
       }
       const latest = history.messages[history.messages.length - 1];
       if (latest && !history.has_newer && !target && document.visibilityState === 'visible') markRead(selectedId, latest.id);
-      if (conversationResult.conversation.type === 'closed') loadParticipants(selectedId);
+      if (conversationResult.conversation.access_type === 'participants') loadParticipants(selectedId);
     }).catch((reason) => { if (!cancelled && historyVersionRef.current === historyVersion) setError(reason.message); })
       .finally(() => { if (!cancelled && historyVersionRef.current === historyVersion) setLoading(false); });
     return () => { cancelled = true; };
@@ -466,7 +466,10 @@ export default function ChatPage() {
           }
           if (data.event === 'messages.pruned') applyMessagesPruned(data.conversation, data.message_ids);
           if (data.event === 'conversation.created') setConversations((items) => items.some((item) => item.id === data.conversation.id) ? items : [data.conversation, ...items]);
-          if (data.event === 'participants.updated' && data.conversation_id === selectedRef.current) loadParticipants(data.conversation_id);
+          if (data.event === 'participants.updated' && data.conversation_id === selectedRef.current) {
+            loadParticipants(data.conversation_id);
+            void syncRef.current().catch(() => undefined);
+          }
           if (data.event === 'conversation.deleted') {
             setConversations((items) => items.filter((item) => item.id !== data.conversation_id));
             readMessagesRef.current.delete(data.conversation_id);
@@ -737,6 +740,15 @@ export default function ChatPage() {
   const canSend = Boolean(displayCurrent) && !displayCurrent?.archived_at
     && (displayCurrent?.access_type !== 'participants' || displayCurrent?.is_participant);
   const supportsDiscussion = displayCurrent?.type === 'general' || displayCurrent?.type === 'contract';
+  const participantEmployees = useMemo(() => participants.filter((item) => item.is_active).map((item) => ({
+    id: item.user_id,
+    login: item.login,
+    display_name: item.display_name,
+    role: item.role,
+    is_active: item.is_active,
+  })), [participants]);
+  const availableMentionEmployees = displayCurrent?.type === 'contract' && displayCurrent.access_type === 'participants'
+    ? participantEmployees : undefined;
   const closedSubtitle = participants.length
     ? `Закрытый чат · ${participants.map((item) => item.display_name).join(', ')}`
     : 'Закрытый чат';
@@ -767,7 +779,7 @@ export default function ChatPage() {
           <div className="chat-header-copy"><h2>{displayCurrent?.title ?? 'Загрузка чата…'}</h2><p>{displayCurrent?.type === 'contract' ? displayCurrent.contract?.client_name : displayCurrent?.type === 'closed' ? closedSubtitle : 'Единый чат всех сотрудников'}</p></div>
           <div className="chat-header-actions">
             {displayCurrent && <button className="button button-secondary" onClick={() => setMessageSearchOpen(true)}>Поиск</button>}
-            {displayCurrent?.type === 'closed' && displayCurrent.is_participant && !displayCurrent.archived_at && <button className="button button-secondary" onClick={() => setInviteOpen(true)}>Пригласить</button>}
+            {displayCurrent?.access_type === 'participants' && displayCurrent.is_participant && !displayCurrent.archived_at && <button className="button button-secondary" onClick={() => setInviteOpen(true)}>Пригласить</button>}
             {displayCurrent?.type === 'contract' && canSend && <button className="button button-secondary" onClick={() => setCallOpen(true)}>Позвать</button>}
             {displayCurrent?.contract && <button className="button button-secondary" onClick={() => openExternal(displayCurrent.contract!.external_id)}>Открыть договор ↗</button>}
           </div>
@@ -792,7 +804,7 @@ export default function ChatPage() {
                   <strong>{message.author.display_name}</strong>
                   <time>{formatTime(message.created_at)}</time>
                   {message.edited_at && !message.deleted_at && <span className="edited-label">изменено</span>}
-                  {own && canViewReceipts && message.read_receipts && <button type="button" className="read-receipt" onClick={() => openReceiptReaders(message)}>{receiptSummary(message, displayCurrent!.type)}</button>}
+                  {own && canViewReceipts && message.read_receipts && <button type="button" className="read-receipt" onClick={() => openReceiptReaders(message)}>{receiptSummary(message)}</button>}
                 </div>
                 {message.deleted_at ? <div className="message-text message-deleted">Сообщение удалено</div> : <>
                   {message.reply_to && <button type="button" className={`reply-quote ${message.reply_to.unavailable ? 'unavailable' : ''}`} disabled={message.reply_to.unavailable} onClick={() => openReply(message.reply_to!)} aria-label="Перейти к исходному сообщению">
@@ -800,7 +812,7 @@ export default function ChatPage() {
                     <span>{replyPreview(message.reply_to)}</span>
                   </button>}
                   {editing ? <form className="message-edit" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}>
-                    <MentionTextarea enabled={supportsDiscussion} value={editBody} onChange={setEditBody} mentions={editMentions} onMentionsChange={setEditMentions} rows={3} autoFocus ariaLabel="Редактирование сообщения" onKeyDown={(event) => {
+                    <MentionTextarea enabled={supportsDiscussion} availableEmployees={availableMentionEmployees} value={editBody} onChange={setEditBody} mentions={editMentions} onMentionsChange={setEditMentions} rows={3} autoFocus ariaLabel="Редактирование сообщения" onKeyDown={(event) => {
                       if (event.key === 'Escape') { event.preventDefault(); cancelEditing(); }
                       if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void saveEdit(); }
                     }} />
@@ -830,7 +842,7 @@ export default function ChatPage() {
             <div><strong>Ответ: {replyTo.author.display_name}</strong><span>{messagePreview(replyTo)}</span></div>
             <button type="button" className="icon-button" onClick={() => setReplyTo(null)} aria-label="Отменить ответ">×</button>
           </div>}
-          {displayCurrent?.archived_at ? <div className="archived-notice">Чат переведён в архив. История доступна, отправка недоступна.</div> : displayCurrent?.type === 'closed' && !displayCurrent.is_participant ? <div className="readonly-notice">Закрытый чат: режим только чтения. Отправка станет доступна после приглашения.</div> : <form className="composer" onSubmit={submit}><MentionTextarea enabled={supportsDiscussion} inputRef={composerRef} value={composer} onChange={updateComposer} mentions={composerMentions} onMentionsChange={updateComposerMentions} placeholder="Напишите сообщение…" ariaLabel="Текст сообщения" onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(e); } }} /><button className="send-button" disabled={sending || !composer.trim() || !selectedId} aria-label="Отправить сообщение">{sending ? <span className="loader loader-light" /> : '→'}</button></form>}
+          {displayCurrent?.archived_at ? <div className="archived-notice">Чат переведён в архив. История доступна, отправка недоступна.</div> : displayCurrent?.access_type === 'participants' && !displayCurrent.is_participant ? <div className="readonly-notice">{displayCurrent.type === 'contract' ? 'Чат договора' : 'Закрытый чат'}: режим только чтения. Отправка станет доступна после приглашения.</div> : <form className="composer" onSubmit={submit}><MentionTextarea enabled={supportsDiscussion} availableEmployees={availableMentionEmployees} inputRef={composerRef} value={composer} onChange={updateComposer} mentions={composerMentions} onMentionsChange={updateComposerMentions} placeholder="Напишите сообщение…" ariaLabel="Текст сообщения" onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(e); } }} /><button className="send-button" disabled={sending || !composer.trim() || !selectedId} aria-label="Отправить сообщение">{sending ? <span className="loader loader-light" /> : '→'}</button></form>}
           <div className="composer-hint">{sending ? 'Отправляется…' : 'Enter — отправить · Shift + Enter — новая строка'}<span>{composer.length}/4000</span></div>
         </footer>
       </section>
@@ -854,7 +866,7 @@ export default function ChatPage() {
             <h3>Прочитали <span>{receiptReaders.readers.length}</span></h3>
             <ReaderList people={receiptReaders.readers} empty="Пока никто не прочитал это сообщение." />
           </section>
-          {displayCurrent?.type === 'closed' && <section className="receipt-section">
+          {displayCurrent?.access_type === 'participants' && <section className="receipt-section">
             <h3>Не прочитали <span>{receiptReaders.unread.length}</span></h3>
             <ReaderList people={receiptReaders.unread} empty="Все участники прочитали сообщение." />
           </section>}
@@ -869,7 +881,7 @@ export default function ChatPage() {
     {messageSearchOpen && displayCurrent && <MessageSearch conversationId={displayCurrent.id} conversationTitle={displayCurrent.title} onClose={() => setMessageSearchOpen(false)} onSelect={openMessageResult} />}
     {contractSearchOpen && <ContractSearch allowCard={displayCurrent?.type === 'general'} onClose={() => setContractSearchOpen(false)} onOpenChat={openChat} onSendCard={async (contract) => { await sendMessage('', { external_id: contract.id }); }} />}
     {pickerOpen && <EmployeePicker title="Новый закрытый чат" actionLabel="Создать чат" busyLabel="Создаём…" allowTitle busy={pickerBusyId} excludeUserIds={user ? [user.id] : []} onClose={() => setPickerOpen(false)} onPick={createClosedChat} />}
-    {callOpen && <EmployeePicker title="Позвать в обсуждение" actionLabel="Позвать" busyLabel="Добавляем…" hint="Выбранный сотрудник будет упомянут в сообщении. Допишите контекст и отправьте его в чат договора." busy={pickerBusyId} excludeUserIds={[...(user ? [user.id] : []), ...composerMentions.map((mention) => mention.user_id)]} onClose={() => setCallOpen(false)} onPick={callEmployee} />}
-    {inviteOpen && <EmployeePicker title="Пригласить в закрытый чат" actionLabel="Пригласить" busyLabel="Приглашаем…" busy={pickerBusyId} excludeUserIds={participants.map((item) => item.user_id)} onClose={() => setInviteOpen(false)} onPick={(employee) => inviteEmployee(employee)} />}
+    {callOpen && <EmployeePicker title="Позвать в обсуждение" actionLabel="Позвать" busyLabel="Добавляем…" availableEmployees={participantEmployees} hint="Выберите уже приглашённого участника. Сотрудник будет упомянут в сообщении; допишите контекст и отправьте его в чат договора." busy={pickerBusyId} excludeUserIds={[...(user ? [user.id] : []), ...composerMentions.map((mention) => mention.user_id)]} onClose={() => setCallOpen(false)} onPick={callEmployee} />}
+    {inviteOpen && <EmployeePicker title="Пригласить в чат" actionLabel="Пригласить" busyLabel="Приглашаем…" busy={pickerBusyId} excludeUserIds={participants.map((item) => item.user_id)} onClose={() => setInviteOpen(false)} onPick={(employee) => inviteEmployee(employee)} />}
   </Shell>;
 }

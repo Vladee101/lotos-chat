@@ -35,7 +35,9 @@ export interface Conversation {
 export interface Participant {
   user_id: string;
   display_name: string;
+  login: string;
   role: 'employee' | 'admin';
+  is_active: boolean;
   member_role: string;
   created_at: string;
 }

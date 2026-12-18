@@ -109,7 +109,7 @@ function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean)
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql', '009_private_contract_chats.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
     await pool.query(migration);
     if (name === '003_message_editing.sql') {
@@ -161,6 +161,49 @@ before(async () => {
       await pool.query('DELETE FROM messages WHERE conversation_id = $1', [generalId]);
       await pool.query('DELETE FROM users WHERE id = $1', [adminId]);
       generalId = '';
+    }
+    if (name === '008_replies_mentions.sql') {
+      await pool.query(
+        `INSERT INTO users (id, login, display_name, password_hash)
+         VALUES ($1, 'migration-contract-owner', 'Создатель договора', 'unused'),
+                ($2, 'migration-contract-author', 'Автор договора', 'unused')`,
+        [adminId, employeeId],
+      );
+      const legacy = await pool.query<{ id: string }>(
+        `INSERT INTO conversations (type, access_type, title, created_by)
+         VALUES ('contract', 'all_employees', 'Договор до миграции', $1) RETURNING id`,
+        [adminId],
+      );
+      const legacyId = legacy.rows[0].id;
+      await pool.query(
+        `INSERT INTO contract_chats (conversation_id, source, external_contract_id)
+         VALUES ($1, 'bplus', 'migration-contract')`,
+        [legacyId],
+      );
+      await pool.query(
+        `INSERT INTO messages (conversation_id, author_id, body, client_message_id)
+         VALUES ($1, $2, 'Сообщение создателя', 'migration-contract-owner-1'),
+                ($1, $3, 'Сообщение автора', 'migration-contract-author-1')`,
+        [legacyId, adminId, employeeId],
+      );
+    }
+    if (name === '009_private_contract_chats.sql') {
+      const migrated = await pool.query<{ id: string; access_type: string }>(
+        "SELECT id, access_type FROM conversations WHERE title = 'Договор до миграции'",
+      );
+      assert.equal(migrated.rows[0].access_type, 'participants');
+      const participants = await pool.query<{ user_id: string; member_role: string }>(
+        'SELECT user_id, member_role FROM conversation_participants WHERE conversation_id = $1',
+        [migrated.rows[0].id],
+      );
+      assert.deepEqual(Object.fromEntries(participants.rows.map((row) => [row.user_id, row.member_role])), {
+        [adminId]: 'owner',
+        [employeeId]: 'member',
+      });
+      await pool.query('DELETE FROM messages WHERE conversation_id = $1', [migrated.rows[0].id]);
+      await pool.query('DELETE FROM contract_chats WHERE conversation_id = $1', [migrated.rows[0].id]);
+      await pool.query('DELETE FROM conversations WHERE id = $1', [migrated.rows[0].id]);
+      await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [[adminId, employeeId]]);
     }
   }
   const passwordHash = await bcrypt.hash(password, 4);
@@ -338,10 +381,13 @@ test('закрытый чат показывает автору прочитав
   });
 });
 
-test('чат договора считает всех прочитавших и отдельно упомянутых сотрудников', async () => {
+test('закрытый чат договора показывает прочитавших участников и отдельно упомянутых сотрудников', async () => {
   const opened = await employeeAgent.post('/api/v1/integrations/bplus/contracts/1002/chat')
     .set('X-CSRF-Token', employeeCsrf).send();
   const conversationId = opened.body.conversation_id as string;
+  const invited = await employeeAgent.post(`/api/v1/conversations/${conversationId}/participants`)
+    .set('X-CSRF-Token', employeeCsrf).send({ user_id: colleagueId });
+  assert.equal(invited.status, 201);
   const sent = await employeeAgent.post(`/api/v1/conversations/${conversationId}/messages`)
     .set('X-CSRF-Token', employeeCsrf)
     .send({
@@ -351,8 +397,9 @@ test('чат договора считает всех прочитавших и 
     });
   assert.equal(sent.status, 201);
   const messageId = sent.body.message.id as string;
-  assert.deepEqual(sent.body.message.read_receipts, { reader_ids: [], expected_count: null });
+  assert.deepEqual(sent.body.message.read_receipts, { reader_ids: [], expected_count: 1 });
   const initial = await employeeAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`);
+  assert.deepEqual(initial.body.unread.map((person: { user_id: string }) => person.user_id), [colleagueId]);
   assert.deepEqual(initial.body.mentioned_unread.map((person: { user_id: string }) => person.user_id), [colleagueId]);
   assert.equal((await colleagueAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`)).status, 403);
 
@@ -362,17 +409,83 @@ test('чат договора считает всех прочитавших и 
     .set('X-CSRF-Token', colleagueCsrf).send({ message_id: messageId })).status, 200);
   const details = await adminAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`);
   assert.equal(details.status, 200);
-  assert.deepEqual(new Set(details.body.readers.map((person: { user_id: string }) => person.user_id)), new Set([adminId, colleagueId]));
+  assert.deepEqual(details.body.readers.map((person: { user_id: string }) => person.user_id), [colleagueId]);
   assert.deepEqual(details.body.unread, []);
   assert.deepEqual(details.body.mentioned_readers.map((person: { user_id: string }) => person.user_id), [colleagueId]);
   assert.deepEqual(details.body.mentioned_unread, []);
   const history = await employeeAgent.get(`/api/v1/conversations/${conversationId}/messages?limit=1`);
-  assert.deepEqual(new Set(history.body.messages[0].read_receipts.reader_ids), new Set([adminId, colleagueId]));
-  assert.equal(history.body.messages[0].read_receipts.expected_count, null);
+  assert.deepEqual(history.body.messages[0].read_receipts, { reader_ids: [colleagueId], expected_count: 1 });
 
   const generalMessage = await pool.query<{ id: string }>('SELECT id FROM messages WHERE conversation_id = $1 LIMIT 1', [generalId]);
   const unsupported = await employeeAgent.get(`/api/v1/conversations/${generalId}/messages/${generalMessage.rows[0].id}/readers`);
   assert.equal(unsupported.status, 422);
+});
+
+test('чат договора скрыт от посторонних, а приглашение открывает полный доступ участнику', async () => {
+  const opened = await employeeAgent.post('/api/v1/integrations/bplus/contracts/1001/chat')
+    .set('X-CSRF-Token', employeeCsrf).send();
+  assert.equal(opened.status, 200);
+  const conversationId = opened.body.conversation_id as string;
+  assert.equal(opened.body.conversation.access_type, 'participants');
+  assert.equal(opened.body.conversation.is_participant, true);
+  const owner = await pool.query(
+    "SELECT 1 FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2 AND member_role = 'owner'",
+    [conversationId, employeeId],
+  );
+  assert.equal(owner.rowCount, 1);
+
+  const sent = await employeeAgent.post(`/api/v1/conversations/${conversationId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Конфиденциальные условия договора', client_message_id: 'private-contract-message-1' });
+  assert.equal(sent.status, 201);
+  const messageId = sent.body.message.id as string;
+  assert.deepEqual(sent.body.message.read_receipts, { reader_ids: [], expected_count: 0 });
+
+  const outsiderList = await colleagueAgent.get('/api/v1/conversations');
+  assert.equal(outsiderList.body.conversations.some((item: { id: string }) => item.id === conversationId), false);
+  assert.equal((await colleagueAgent.post('/api/v1/integrations/bplus/contracts/1001/chat')
+    .set('X-CSRF-Token', colleagueCsrf).send()).status, 404);
+  for (const path of [
+    `/api/v1/conversations/${conversationId}`,
+    `/api/v1/conversations/${conversationId}/messages`,
+    `/api/v1/conversations/${conversationId}/messages/search?q=условия`,
+    `/api/v1/conversations/${conversationId}/participants`,
+    `/api/v1/conversations/${conversationId}/messages/${messageId}/readers`,
+  ]) {
+    assert.equal((await colleagueAgent.get(path)).status, 404);
+  }
+  const outsiderSend = await colleagueAgent.post(`/api/v1/conversations/${conversationId}/messages`)
+    .set('X-CSRF-Token', colleagueCsrf)
+    .send({ body: 'Постороннее сообщение', client_message_id: 'private-contract-outsider-1' });
+  assert.equal(outsiderSend.status, 404);
+
+  const adminView = await adminAgent.get(`/api/v1/conversations/${conversationId}`);
+  assert.equal(adminView.status, 200);
+  assert.equal(adminView.body.conversation.is_participant, false);
+  assert.equal((await adminAgent.get(`/api/v1/conversations/${conversationId}/messages`)).status, 200);
+  assert.equal((await adminAgent.get(`/api/v1/conversations/${conversationId}/messages/search?q=условия`)).status, 200);
+  assert.equal((await adminAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`)).status, 200);
+  const adminSend = await adminAgent.post(`/api/v1/conversations/${conversationId}/messages`)
+    .set('X-CSRF-Token', adminCsrf)
+    .send({ body: 'Отправка без приглашения', client_message_id: 'private-contract-admin-1' });
+  assert.equal(adminSend.status, 403);
+  const adminInvite = await adminAgent.post(`/api/v1/conversations/${conversationId}/participants`)
+    .set('X-CSRF-Token', adminCsrf).send({ user_id: adminId });
+  assert.equal(adminInvite.status, 403);
+
+  const outsiderMention = await employeeAgent.post(`/api/v1/conversations/${conversationId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf)
+    .send({ body: '@Коллега', client_message_id: 'private-contract-mention-1', mention_user_ids: [colleagueId] });
+  assert.equal(outsiderMention.status, 422);
+  const invited = await employeeAgent.post(`/api/v1/conversations/${conversationId}/participants`)
+    .set('X-CSRF-Token', employeeCsrf).send({ user_id: colleagueId });
+  assert.equal(invited.status, 201);
+  assert.ok(invited.body.participants.every((item: { login: string; is_active: boolean }) => item.login && item.is_active));
+  assert.equal((await colleagueAgent.get(`/api/v1/conversations/${conversationId}`)).body.conversation.is_participant, true);
+  const participantSend = await colleagueAgent.post(`/api/v1/conversations/${conversationId}/messages`)
+    .set('X-CSRF-Token', colleagueCsrf)
+    .send({ body: 'Ответ приглашённого участника', client_message_id: 'private-contract-participant-1' });
+  assert.equal(participantSend.status, 201);
 });
 
 test('валидация сообщений и курсоров не приводит к внутренним ошибкам', async () => {
@@ -472,6 +585,9 @@ test('ответы и упоминания работают в общем чат
     .set('X-CSRF-Token', employeeCsrf)
     .send({ body: 'Недопустимый ответ', client_message_id: 'reply-cross-chat-1', reply_to_message_id: otherMessage.body.message.id });
   assert.equal(crossChat.status, 422);
+  const contractAdminInvite = await employeeAgent.post(`/api/v1/conversations/${otherChat.body.conversation_id}/participants`)
+    .set('X-CSRF-Token', employeeCsrf).send({ user_id: adminId });
+  assert.equal(contractAdminInvite.status, 201);
   const contractReply = await adminAgent.post(`/api/v1/conversations/${otherChat.body.conversation_id}/messages`)
     .set('X-CSRF-Token', adminCsrf)
     .send({
@@ -852,6 +968,9 @@ test('архивирование сохраняет историю и запре
   const rejectedDelete = await employeeAgent.delete(`/api/v1/conversations/${id}/messages/${sent.body.message.id}`)
     .set('X-CSRF-Token', employeeCsrf);
   assert.equal(rejectedDelete.status, 409);
+  const rejectedInvite = await employeeAgent.post(`/api/v1/conversations/${id}/participants`)
+    .set('X-CSRF-Token', employeeCsrf).send({ user_id: colleagueId });
+  assert.equal(rejectedInvite.status, 409);
 });
 
 test('администратор безвозвратно удаляет чат договора, но не общий чат', async () => {
@@ -870,7 +989,8 @@ test('администратор безвозвратно удаляет чат 
     [message.rows[0].id],
   );
   await pool.query(
-    'INSERT INTO conversation_participants (conversation_id, user_id) VALUES ($1, $2)',
+    `INSERT INTO conversation_participants (conversation_id, user_id) VALUES ($1, $2)
+     ON CONFLICT (conversation_id, user_id) DO NOTHING`,
     [id, employeeId],
   );
 
