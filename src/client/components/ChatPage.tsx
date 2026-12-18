@@ -749,9 +749,13 @@ export default function ChatPage() {
   })), [participants]);
   const availableMentionEmployees = displayCurrent?.type === 'contract' && displayCurrent.access_type === 'participants'
     ? participantEmployees : undefined;
-  const closedSubtitle = participants.length
-    ? `Закрытый чат · ${participants.map((item) => item.display_name).join(', ')}`
-    : 'Закрытый чат';
+  const participantNames = participants.map((item) => item.display_name).join(', ');
+  const subtitle = displayCurrent?.type === 'general'
+    ? 'Единый чат всех сотрудников'
+    : [
+        displayCurrent?.type === 'contract' ? displayCurrent.contract?.client_name || 'Чат договора' : 'Закрытый чат',
+        displayCurrent?.access_type === 'participants' ? participantNames : undefined,
+      ].filter(Boolean).join(' · ');
 
   return <Shell>
     <main className={`chat-layout ${mobileList ? 'show-mobile-list' : ''}`}>
@@ -776,7 +780,7 @@ export default function ChatPage() {
         <header className="chat-header">
           <button className="button button-secondary mobile-chats" onClick={() => setMobileList(true)}>Чаты</button>
           <div className="chat-header-icon">{displayCurrent?.type === 'contract' ? 'Д' : displayCurrent?.type === 'closed' ? 'З' : 'Л'}</div>
-          <div className="chat-header-copy"><h2>{displayCurrent?.title ?? 'Загрузка чата…'}</h2><p>{displayCurrent?.type === 'contract' ? displayCurrent.contract?.client_name : displayCurrent?.type === 'closed' ? closedSubtitle : 'Единый чат всех сотрудников'}</p></div>
+          <div className="chat-header-copy"><h2>{displayCurrent?.title ?? 'Загрузка чата…'}</h2><p title={subtitle}>{displayCurrent && subtitle}</p></div>
           <div className="chat-header-actions">
             {displayCurrent && <button className="button button-secondary" onClick={() => setMessageSearchOpen(true)}>Поиск</button>}
             {displayCurrent?.access_type === 'participants' && displayCurrent.is_participant && !displayCurrent.archived_at && <button className="button button-secondary" onClick={() => setInviteOpen(true)}>Пригласить</button>}
