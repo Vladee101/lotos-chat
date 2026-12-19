@@ -1,0 +1,23 @@
+.holiday-trim { position: absolute; inset: 0 0 auto; z-index: 21; pointer-events: none; }
+.holiday-trim ~ .shell .topbar { flex-basis: 90px; height: 90px; padding-top: 22px; }
+.holiday-trim ~ .login-page .login-brand { padding-top: max(52px, 6vw); }
+.holiday-glow { opacity: .38; }
+@media (prefers-reduced-motion: no-preference) {
+  .holiday-glow { animation: festive-light 3.4s ease-in-out infinite alternate; }
+}
+@keyframes festive-light { from { opacity: .12; } to { opacity: .86; } }
+.holiday-trim ~ :is(.shell, .login-page) .brand-mark { position: relative; }
+.holiday-trim ~ :is(.shell, .login-page) .brand-mark::after {
+  content: ""; position: absolute; width: 85%; aspect-ratio: 48/36; left: -26%; top: -38%;
+  background: url('./winter-hat.svg') center / contain no-repeat; pointer-events: none;
+}
+@media (max-width: 680px) {
+  .holiday-trim { transform-origin: top; transform: scaleY(.82); }
+  .holiday-trim ~ .shell .topbar { flex-basis: 79px; height: 79px; padding-top: 20px; }
+  .holiday-trim ~ .login-page { padding-top: 40px; }
+}
+@media (max-height: 480px) {
+  .holiday-trim { display: none; }
+  .holiday-trim ~ .shell .topbar { flex-basis: 59px; height: 59px; padding-top: 0; }
+  .holiday-trim ~ :is(.shell, .login-page) .brand-mark::after { top: -22%; }
+}

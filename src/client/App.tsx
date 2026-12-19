@@ -1,3 +1,4 @@
+import HolidayTrim from './components/HolidayTrim';
 import type { ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth';
@@ -37,5 +38,5 @@ function RoutesView() {
 }
 
 export default function App() {
-  return <ErrorBoundary><AuthProvider><RoutesView /></AuthProvider></ErrorBoundary>;
+  return <ErrorBoundary><AuthProvider><HolidayTrim /><RoutesView /></AuthProvider></ErrorBoundary>;
 }
