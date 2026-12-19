@@ -6,10 +6,13 @@ import { playMessageNotification } from '../notificationSound';
 import { applyReadMarker, clearUnchangedDraft, mergeMessages, rememberMessageId, type ComposerDraft } from './chatState';
 import ContractSearch from './ContractSearch';
 import EmployeePicker from './EmployeePicker';
+import EmojiPicker from './EmojiPicker';
 import MentionTextarea from './MentionTextarea';
 import MessageSearch from './MessageSearch';
 import Modal from './Modal';
 import Shell from './Shell';
+
+type ReactionUpdate = { message_id: string; reactions: NonNullable<Message['reactions']>; reaction_version: number };
 
 function messagePreview(message: Message): string {
   if (message.deleted_at) return 'Сообщение удалено';
@@ -86,6 +89,28 @@ export default function ChatPage() {
   const [selectedId, setSelectedId] = useState(params.conversationId ?? '');
   const [current, setCurrent] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [pendingReactions, setPendingReactions] = useState(new Set<string>());
+  const applyReactions = useCallback((data: ReactionUpdate) => {
+    setMessages(items => items.map(item =>
+      item.id === data.message_id && !item.deleted_at && (item.reaction_version ?? 0) < data.reaction_version
+        ? { ...item, reactions: data.reactions, reaction_version: data.reaction_version } : item));
+  }, []);
+
+  async function reactTo(message: Message, emoji: string) {
+    if (pendingReactions.has(message.id)) return;
+    const mine = message.reactions?.find(r => r.user_id === user?.id);
+    setPendingReactions(ids => new Set(ids).add(message.id));
+    try {
+      const result = await api<ReactionUpdate>(`/conversations/${message.conversation_id}/messages/${message.id}/reaction`, {
+        method: 'PUT', body: JSON.stringify({ emoji: mine?.emoji === emoji ? null : emoji }),
+      });
+      applyReactions(result);
+    } catch (reason) {
+      if (selectedRef.current === message.conversation_id) setError(reason instanceof Error ? reason.message : 'Не удалось изменить реакцию');
+    } finally {
+      setPendingReactions(ids => { const next = new Set(ids); next.delete(message.id); return next; });
+    }
+  }
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -462,6 +487,7 @@ export default function ChatPage() {
           const data = JSON.parse(event.data);
           if (data.event === 'message.created') receiveMessage(data.message);
           if (data.event === 'message.read') applyReadEvent(data);
+          if (data.event === 'message.reactions' && data.conversation_id === selectedRef.current) applyReactions(data);
           if (data.event === 'message.updated' || data.event === 'message.deleted') {
             applyMessageMutation({ message: data.message, conversation: data.conversation });
           }
@@ -504,7 +530,7 @@ export default function ChatPage() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [receiveMessage, applyReadEvent, applyMessageMutation, applyMessagesPruned, loadParticipants, navigate]);
+  }, [receiveMessage, applyReadEvent, applyReactions, applyMessageMutation, applyMessagesPruned, loadParticipants, navigate]);
 
   async function sendMessage(body: string, entity?: { external_id: string }): Promise<void> {
     const normalized = body.trim();
@@ -800,7 +826,13 @@ export default function ChatPage() {
             const editing = editingId === message.id;
             const canViewReceipts = !message.deleted_at && displayCurrent?.type !== 'general'
               && (own || user?.role === 'admin');
-            const showActions = !editing && ((supportsDiscussion && canSend) || canViewReceipts || (own && canSend));
+            const showActions = !editing && (canSend || canViewReceipts);
+            const groups = new Map<string, NonNullable<Message['reactions']>>();
+            for (const reaction of message.reactions ?? []) {
+              if (!groups.has(reaction.emoji)) groups.set(reaction.emoji, []);
+              groups.get(reaction.emoji)!.push(reaction);
+            }
+            const reacting = pendingReactions.has(message.id);
             return <article id={`message-${message.id}`} className={`message ${own ? 'own' : ''} ${mentioned ? 'mentioned' : ''} ${message.deleted_at ? 'deleted' : ''} ${highlightedMessageId === message.id ? 'search-target' : ''}`} key={message.id}>
               <div className="message-avatar">{message.author.display_name.slice(0, 1).toUpperCase()}</div>
               <div className="message-content">
@@ -827,7 +859,17 @@ export default function ChatPage() {
                     </div>
                   </form> : message.body && <MessageBody message={message} userId={user?.id} />}
                   {message.entity && <div className="contract-card"><div className="contract-card-top"><span className="contract-source">КАРТОЧКА B+</span><span>ID {message.entity.external_id}</span></div><strong>{message.entity.display_number || 'Договор'}</strong><p>{message.entity.display_title}</p><div className="contract-card-actions"><button className="button button-secondary" onClick={() => openExternal(message.entity!.external_id)}>Открыть договор ↗</button><button className="button button-primary" onClick={() => openChat({ id: message.entity!.external_id, number: message.entity!.display_number, clientName: message.entity!.display_title })}>Чат договора</button></div></div>}
+                  {!editing && groups.size > 0 && <div className="reaction-list">
+                    {[...groups].map(([emoji, people]) => {
+                      const mine = people.some(person => person.user_id === user?.id);
+                      const names = people.map(person => person.display_name).join(', ');
+                      return <button type="button" key={emoji} aria-pressed={mine} title={names}
+                        aria-label={`${emoji}, ${people.length}: ${names}`} disabled={!canSend || reacting}
+                        onClick={() => void reactTo(message, emoji)}>{emoji} <span>{people.length}</span></button>;
+                    })}
+                  </div>}
                   {showActions && <div className="message-actions">
+                    {canSend && <EmojiPicker reaction disabled={reacting} insert={emoji => { void reactTo(message, emoji); return true; }} />}
                     {supportsDiscussion && canSend && <button className="text-button" onClick={() => startReply(message)}>Ответить</button>}
                     {canViewReceipts && <button className="text-button" onClick={() => openReceiptReaders(message)}>Кто прочитал</button>}
                     {own && canSend && <button className="text-button" onClick={() => startEditing(message)}>Изменить</button>}

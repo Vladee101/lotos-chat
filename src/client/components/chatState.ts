@@ -17,13 +17,14 @@ export function mergeMessages(current: Message[], incoming: Message[]): Message[
   for (const message of current) map.set(message.id, message);
   for (const message of incoming) {
     const existing = map.get(message.id);
-    if (existing && mutationTime(existing) > mutationTime(message)) {
-      map.set(message.id, existing);
-      continue;
+    let latest = existing && mutationTime(existing) > mutationTime(message) ? existing : message;
+    const other = latest === existing ? message : existing;
+    if (other && !latest.deleted_at && (other.reaction_version ?? 0) > (latest.reaction_version ?? 0)) {
+      latest = { ...latest, reactions: other.reactions, reaction_version: other.reaction_version };
     }
-    map.set(message.id, existing?.read_receipts && !message.read_receipts
-      ? { ...message, read_receipts: existing.read_receipts }
-      : message);
+    map.set(message.id, existing?.read_receipts && !latest.read_receipts
+      ? { ...latest, read_receipts: existing.read_receipts }
+      : latest);
   }
   return Array.from(map.values()).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
 }

@@ -85,6 +85,8 @@ export interface Message {
   author: { id: string; display_name: string };
   reply_to: MessageReply | null;
   mentions: MessageMention[];
+  reactions?: { emoji: string; user_id: string; display_name: string }[];
+  reaction_version?: number;
   read_receipts?: MessageReadReceipts;
   entity?: {
     external_id: string;

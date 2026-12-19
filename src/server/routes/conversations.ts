@@ -15,6 +15,7 @@ import {
   markConversationRead,
   searchMessages,
   serializeConversation,
+  setReaction,
 } from '../conversations.js';
 import { asyncRoute } from '../http.js';
 import { pageLimit, uuid } from '../validators.js';
@@ -61,6 +62,11 @@ conversationsRouter.post('/:id/participants', asyncRoute(async (req, res) => {
 conversationsRouter.get('/:id/messages/search', asyncRoute(async (req, res) => {
   const id = uuid(req.params.id, 'conversation_id');
   res.json(await searchMessages(req.user!, id, req.query.q, req.query.before, pageLimit(req.query.limit)));
+}));
+
+conversationsRouter.put('/:id/messages/:messageId/reaction', asyncRoute(async (req, res) => {
+  res.json(await setReaction(req.user!, uuid(req.params.id, 'conversation_id'),
+    uuid(req.params.messageId, 'message_id'), req.body?.emoji));
 }));
 
 conversationsRouter.get('/:id/messages/:messageId/readers', asyncRoute(async (req, res) => {

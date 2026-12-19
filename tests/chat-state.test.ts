@@ -91,3 +91,17 @@ test('завершение отправки очищает только неиз
   assert.equal(drafts.has('conversation-a'), false);
   assert.equal(drafts.get('conversation-b')?.body, 'Черновик другого чата');
 });
+
+test('запоздавшая история не отменяет реакцию, редактирование сохраняется', () => {
+  const current = message('1', '2026-01-01', {
+    reactions: [{ user_id: 'u', display_name: 'Иван', emoji: '👍' }], reaction_version: 2,
+  });
+  const edited = message('1', '2026-01-01', {
+    body: 'Обновлено', edited_at: '2026-01-02', reactions: [], reaction_version: 1,
+  });
+  for (const [first, second] of [[current, edited], [edited, current]]) {
+    const [merged] = mergeMessages([first], [second]);
+    assert.equal(merged.body, edited.body);
+    assert.deepEqual(merged.reactions, current.reactions);
+  }
+});

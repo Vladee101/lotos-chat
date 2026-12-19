@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 
 const groups = {
   'Часто используемые': '👍 👌 🙏 🤝 ✅ ❤️ 🔥 😊 😂 👏 🎉 💪 💯 👀',
@@ -9,15 +10,18 @@ const groups = {
   'Отдых': '☀️ 🌙 🌈 ❄️ 🌷 🌹 🌿 🐶 🐱 🐼 ☕ 🍵 🍎 🍕 🍰 🎂 🎁 🎈 🎯 ⚽ 🎵 🏖️ ✈️',
 };
 
-export default function EmojiPicker({ disabled, insert, onInserted }: {
+export default function EmojiPicker({ disabled, insert, onInserted, reaction = false }: {
+  reaction?: boolean;
   disabled?: boolean;
   insert: (emoji: string) => boolean;
-  onInserted: () => void;
+  onInserted?: () => void;
 }) {
   const panel = useRef<HTMLDialogElement>(null);
   const [limit, setLimit] = useState(false);
+  const [visible, setVisible] = useState(false);
 
   function show(button: HTMLButtonElement) {
+    flushSync(() => setVisible(true));
     const dialog = panel.current!;
     setLimit(false);
     dialog.showModal();
@@ -33,22 +37,22 @@ export default function EmojiPicker({ disabled, insert, onInserted }: {
   function choose(emoji: string) {
     if (!insert(emoji)) return setLimit(true);
     panel.current?.close();
-    onInserted();
+    onInserted?.();
   }
 
   return <>
-    <button type="button" className="emoji-trigger" aria-label="Вставить эмодзи" aria-haspopup="dialog"
+    <button type="button" className={reaction ? 'reaction-trigger' : 'emoji-trigger'} aria-label={reaction ? 'Поставить реакцию' : 'Вставить эмодзи'} aria-haspopup="dialog"
       disabled={disabled} onClick={event => show(event.currentTarget)}>
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+      <svg width={reaction ? 17 : 22} height={reaction ? 17 : 22} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
         <circle cx="12" cy="12" r="9.5" /><path d="M8 14q4 5 8 0M9 9h.1M15 9h.1" />
       </svg>
     </button>
-    <dialog ref={panel} className="emoji-panel" aria-label="Эмодзи" onClick={event => {
+    {visible && <dialog ref={panel} onClose={() => setVisible(false)} className="emoji-panel" aria-label={reaction ? 'Реакция' : 'Эмодзи'} onClick={event => {
       if (event.target !== event.currentTarget) return;
       const box = event.currentTarget.getBoundingClientRect();
       if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) event.currentTarget.close();
     }}>
-      <header><strong role="status">{limit ? 'Превышен лимит в 4000 символов' : 'Эмодзи'}</strong>
+      <header><strong role="status">{reaction ? 'Реакция' : limit ? 'Превышен лимит в 4000 символов' : 'Эмодзи'}</strong>
         <button type="button" aria-label="Закрыть" onClick={() => panel.current?.close()}>×</button>
       </header>
       {Object.entries(groups).map(([name, icons]) => <section key={name}>
@@ -57,6 +61,6 @@ export default function EmojiPicker({ disabled, insert, onInserted }: {
           <button key={icon} type="button" onClick={() => choose(icon)}>{icon}</button>
         )}</div>
       </section>)}
-    </dialog>
+    </dialog>}
   </>;
 }

@@ -829,3 +829,7 @@ wss://lotos-group.online/api/v1/realtime
 | 503 | `BPLUS_URL_NOT_CONFIGURED` | Шаблон внешней ссылки не задан |
 
 Стек ошибки, секреты и персональные ответы B+ клиенту не возвращаются. Для диагностики `500` используется `X-Correlation-Id` из ответа и серверный журнал.
+
+### Реакции на сообщения
+
+Участник с правом отправки может вызвать `PUT /api/v1/conversations/{id}/messages/{messageId}/reaction` с CSRF-токеном и телом `{"emoji":"👍"}`. Новый эмодзи заменяет прежний, `{"emoji":null}` снимает реакцию. В ответе и событии WebSocket `message.reactions` приходят `message_id`, `reaction_version` и полный массив `reactions` с полями `user_id`, `display_name`, `emoji`. История содержит реакции и их версию. До запуска сервера требуется миграция `010_message_reactions.sql`.

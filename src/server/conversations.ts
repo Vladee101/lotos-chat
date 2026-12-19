@@ -15,6 +15,9 @@ const MESSAGE_FROM = `FROM messages m
   LEFT JOIN messages reply ON reply.id = m.reply_to_message_id
   LEFT JOIN users reply_author ON reply_author.id = reply.author_id`;
 const MESSAGE_COLUMNS = `m.*, u.display_name AS author_name,
+  COALESCE((SELECT json_agg(json_build_object('emoji', r.emoji, 'user_id', r.user_id, 'display_name', ru.display_name)
+    ORDER BY r.emoji, ru.display_name, r.user_id) FROM message_reactions r JOIN users ru ON ru.id = r.user_id
+    WHERE r.message_id = m.id), '[]'::json) AS reactions,
   l.source, l.entity_type, l.external_entity_id, l.display_number, l.display_title,
   reply.id AS reply_to_existing_id, reply.body AS reply_to_body,
   reply.created_at AS reply_to_created_at, reply.deleted_at AS reply_to_deleted_at,
@@ -129,6 +132,8 @@ export function serializeMessage(row: Record<string, unknown>): Record<string, u
       unavailable: !row.reply_to_existing_id,
     } : null,
     mentions: !deleted && Array.isArray(row.mentions) ? row.mentions : [],
+    reactions: !deleted && Array.isArray(row.reactions) ? row.reactions : [],
+    reaction_version: row.reaction_version ?? 0,
     entity: !deleted && row.external_entity_id ? {
       source: row.source,
       type: row.entity_type,
@@ -654,6 +659,35 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
   return message;
 }
 
+export async function setReaction(user: AuthUser, conversationId: string, messageId: string, emoji: unknown) {
+  if (emoji !== null && (typeof emoji !== 'string' || !/^\p{Extended_Pictographic}\uFE0F?$/u.test(emoji))) {
+    throw errors.validation('Выберите один эмодзи');
+  }
+  const result = await withTransaction(async client => {
+    const { rows: [chat] } = await client.query('SELECT * FROM conversations WHERE id = $1 FOR SHARE', [conversationId]);
+    if (!chat) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
+    await authorizeConversation(client, user, chat);
+    const member = chat.access_type === 'participants' && await isParticipant(client, conversationId, user.id);
+    if (!canSendMessage(user, { accessType: chat.access_type, archivedAt: chat.archived_at }, member)) throw errors.access();
+    const changed = await client.query(
+      'UPDATE messages SET reaction_version = reaction_version + 1 WHERE id = $1 AND conversation_id = $2 AND deleted_at IS NULL',
+      [messageId, conversationId],
+    );
+    if (!changed.rowCount) throw errors.notFound('MESSAGE_NOT_FOUND', 'Сообщение не найдено');
+    if (emoji === null) {
+      await client.query('DELETE FROM message_reactions WHERE message_id = $1 AND user_id = $2', [messageId, user.id]);
+    } else {
+      await client.query(
+        `INSERT INTO message_reactions (message_id, user_id, emoji) VALUES ($1, $2, $3)
+         ON CONFLICT (message_id, user_id) DO UPDATE SET emoji = EXCLUDED.emoji`, [messageId, user.id, emoji]);
+    }
+    const { reactions, reaction_version } = await getMessageById(client, messageId);
+    return { message_id: messageId, reactions, reaction_version };
+  });
+  await broadcastConversation('message.reactions', conversationId, result);
+  return result;
+}
+
 async function mutateMessage(
   user: AuthUser,
   conversationId: string,
@@ -696,6 +730,7 @@ async function mutateMessage(
     if (message.author_id !== user.id) throw errors.access();
 
     if (remove) {
+      await client.query('DELETE FROM message_reactions WHERE message_id = $1', [messageId]);
       await client.query('UPDATE messages SET body = $1, deleted_at = now() WHERE id = $2', ['', messageId]);
       await client.query('DELETE FROM message_entity_links WHERE message_id = $1', [messageId]);
       await client.query('DELETE FROM message_mentions WHERE message_id = $1', [messageId]);

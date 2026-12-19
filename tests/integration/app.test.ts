@@ -109,7 +109,7 @@ function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean)
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql', '009_private_contract_chats.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql', '009_private_contract_chats.sql', '010_message_reactions.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
     await pool.query(migration);
     if (name === '003_message_editing.sql') {
@@ -487,6 +487,26 @@ test('чат договора скрыт от посторонних, а при�
     .set('X-CSRF-Token', colleagueCsrf)
     .send({ body: 'Ответ приглашённого участника', client_message_id: 'private-contract-participant-1' });
   assert.equal(participantSend.status, 201);
+});
+
+test('реакции в закрытом чате: доступ, замена, счётчик, снятие и удаление', async () => {
+  const chat = await employeeAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', employeeCsrf).send({ participant_id: colleagueId });
+  const path = `/api/v1/conversations/${chat.body.conversation.id}/messages`;
+  const sent = await employeeAgent.post(path).set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Готово', client_message_id: 'reaction-test-01' });
+  const url = path + '/' + sent.body.message.id;
+  const react = (emoji: string | null) => colleagueAgent.put(url + '/reaction').set('X-CSRF-Token', colleagueCsrf).send({ emoji });
+  assert.equal((await adminAgent.put(url + '/reaction').set('X-CSRF-Token', adminCsrf).send({ emoji: '👍' })).status, 403);
+  assert.equal((await react('текст')).status, 422);
+  assert.equal((await react('👍')).status, 200);
+  assert.equal((await react('❤️')).body.reactions.length, 1);
+  await employeeAgent.put(url + '/reaction').set('X-CSRF-Token', employeeCsrf).send({ emoji: '❤️' });
+  const history = await employeeAgent.get(path);
+  assert.deepEqual(history.body.messages[0].reactions.map((r: { emoji: string }) => r.emoji), ['❤️', '❤️']);
+  assert.equal((await react(null)).body.reactions.length, 1);
+  await employeeAgent.delete(url).set('X-CSRF-Token', employeeCsrf);
+  assert.equal((await react('👍')).status, 404);
 });
 
 test('валидация сообщений и курсоров не приводит к внутренним ошибкам', async () => {
