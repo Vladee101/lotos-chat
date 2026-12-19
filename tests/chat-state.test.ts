@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Message } from '../src/client/api.js';
+import type { Conversation, Message } from '../src/client/api.js';
 import {
   MAX_SEEN_MESSAGE_IDS,
   applyReadMarker,
   clearUnchangedDraft,
   mergeMessages,
+  searchChats,
   rememberMessageId,
   type ComposerDraft,
 } from '../src/client/components/chatState.js';
@@ -104,4 +105,18 @@ test('запоздавшая история не отменяет реакцию
     assert.equal(merged.body, edited.body);
     assert.deepEqual(merged.reactions, current.reactions);
   }
+});
+
+test('поиск чатов по названию, участнику, клиенту и номеру договора', () => {
+  const chats = [
+    { title: 'Общий чат' },
+    { title: 'Закупки', participant_names: ['Пётр Иванов'] },
+    { title: 'Договор', contract: { number: 'РЦ-106', client_name: 'ООО Лотос' }, participant_names: ['Иванов'] },
+  ] as Conversation[];
+  assert.deepEqual(searchChats(chats, '  ').map(r => r.conversation), chats);
+  assert.equal(searchChats(chats, ' ЗАКУП ')[0].conversation, chats[1]);
+  assert.equal(searchChats(chats, 'петр')[0].hint, 'Пётр Иванов');
+  assert.equal(searchChats(chats, 'иван').length, 2);
+  assert.equal(searchChats(chats, 'лотос  рц‑106 иван')[0].conversation, chats[2]);
+  assert.equal(searchChats(chats, 'общий лотос').length, 0);
 });

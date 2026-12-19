@@ -1,4 +1,23 @@
-import type { Message, MessageMention } from '../api';
+import type { Conversation, Message, MessageMention } from '../api';
+
+function normalizeSearch(text: string) {
+  return text.toLowerCase().replace(/ё/g, 'е').replace(/[‐‑–—]/g, '-').trim();
+}
+
+export function searchChats(chats: Conversation[], query: string) {
+  const terms = normalizeSearch(query).split(/\s+/).filter(Boolean);
+  return chats.flatMap(conversation => {
+    if (!terms.length) return [{ conversation, hint: '' }];
+    const { title, contract, participant_names = [] } = conversation;
+    const fields = [title, contract?.number, contract?.client_name, ...participant_names]
+      .filter((value): value is string => Boolean(value));
+    const normalized = fields.map(normalizeSearch);
+    const matches = terms.map(term => normalized.findIndex(field => field.includes(term)));
+    if (matches.includes(-1)) return [];
+    const hint = [...new Set(matches)].filter(index => index > 0).map(index => fields[index]).join(' · ');
+    return [{ conversation, hint }];
+  });
+}
 
 export const MAX_SEEN_MESSAGE_IDS = 5000;
 

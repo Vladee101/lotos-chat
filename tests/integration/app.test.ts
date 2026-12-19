@@ -493,6 +493,9 @@ test('реакции в закрытом чате: доступ, замена, �
   const chat = await employeeAgent.post('/api/v1/conversations')
     .set('X-CSRF-Token', employeeCsrf).send({ participant_id: colleagueId });
   const path = `/api/v1/conversations/${chat.body.conversation.id}/messages`;
+  const chats = await employeeAgent.get('/api/v1/conversations');
+  const listed = chats.body.conversations.find((item: { id: string }) => item.id === chat.body.conversation.id);
+  assert.ok(listed.participant_names.includes('Коллега'));
   const sent = await employeeAgent.post(path).set('X-CSRF-Token', employeeCsrf)
     .send({ body: 'Готово', client_message_id: 'reaction-test-01' });
   const url = path + '/' + sent.body.message.id;

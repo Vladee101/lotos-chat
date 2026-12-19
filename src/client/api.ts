@@ -23,6 +23,7 @@ export interface Conversation {
   type: 'general' | 'contract' | 'closed';
   access_type: 'all_employees' | 'participants';
   is_participant?: boolean;
+  participant_names?: string[];
   title: string;
   archived_at: string | null;
   last_activity_at: string;

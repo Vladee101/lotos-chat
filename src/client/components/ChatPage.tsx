@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../auth';
 import { api, formatTime, openContract, type Conversation, type Contract, type Message, type MessageMention, type MessageMutation, type MessageReaders, type MessageReply, type Participant, type User } from '../api';
 import { playMessageNotification } from '../notificationSound';
-import { applyReadMarker, clearUnchangedDraft, mergeMessages, rememberMessageId, type ComposerDraft } from './chatState';
+import { applyReadMarker, clearUnchangedDraft, mergeMessages, rememberMessageId, searchChats, type ComposerDraft } from './chatState';
 import ContractSearch from './ContractSearch';
 import EmployeePicker from './EmployeePicker';
 import EmojiPicker from './EmojiPicker';
@@ -86,6 +86,15 @@ export default function ChatPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [chatQuery, setChatQuery] = useState('');
+  const chatResults = useMemo(() => searchChats(conversations, chatQuery), [conversations, chatQuery]);
+  const chatSearchRef = useRef<HTMLInputElement>(null);
+  function openResult(id: string) {
+    chatSearchRef.current?.blur();
+    setChatQuery('');
+    navigate(`/chats/${id}`);
+    setMobileList(false);
+  }
   const [selectedId, setSelectedId] = useState(params.conversationId ?? '');
   const [current, setCurrent] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -493,9 +502,13 @@ export default function ChatPage() {
           }
           if (data.event === 'messages.pruned') applyMessagesPruned(data.conversation, data.message_ids);
           if (data.event === 'conversation.created') setConversations((items) => items.some((item) => item.id === data.conversation.id) ? items : [data.conversation, ...items]);
-          if (data.event === 'participants.updated' && data.conversation_id === selectedRef.current) {
-            loadParticipants(data.conversation_id);
-            void syncRef.current().catch(() => undefined);
+          if (data.event === 'participants.updated') {
+            const names = data.participants.map((person: Participant) => person.display_name);
+            setConversations(items => items.map(item => item.id === data.conversation_id ? { ...item, participant_names: names } : item));
+            if (data.conversation_id === selectedRef.current) {
+              loadParticipants(data.conversation_id);
+              void syncRef.current().catch(() => undefined);
+            }
           }
           if (data.event === 'conversation.deleted') {
             setConversations((items) => items.filter((item) => item.id !== data.conversation_id));
@@ -791,11 +804,23 @@ export default function ChatPage() {
           <button className="button button-primary" onClick={() => setPickerOpen(true)}><span className="plus">+</span> Новый чат</button>
           <button className="button button-secondary" onClick={() => setContractSearchOpen(true)}>Найти договор</button>
         </div>
+        <div className="chat-filter" role="search" aria-label="Поиск чатов">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" /></svg>
+          <input ref={chatSearchRef} type="search" aria-label="Поиск чатов" placeholder="Поиск чатов" autoComplete="off"
+            value={chatQuery} onChange={event => setChatQuery(event.target.value)}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'Escape') setChatQuery('');
+              if (event.key === 'Enter' && chatQuery.trim() && chatResults.length) openResult(chatResults[0].conversation.id);
+            }} />
+          {chatQuery && <button type="button" aria-label="Очистить поиск чатов" onClick={() => { setChatQuery(''); chatSearchRef.current?.focus(); }}>×</button>}
+        </div>
         <div className="conversation-list">
           {conversations.length === 0 && <div className="sidebar-skeleton"><span /><span /><span /></div>}
-          {conversations.map((conversation) => <button key={conversation.id} className={`conversation-item ${conversation.id === selectedId ? 'active' : ''} ${conversation.unread_count > 0 ? 'unread' : ''}`} onClick={() => { navigate(`/chats/${conversation.id}`); setMobileList(false); }}>
+          {!!conversations.length && !chatResults.length && <div className="empty-state compact" role="status"><strong>Чаты не найдены</strong><p>Проверьте название, имя участника, клиента или номер договора.</p></div>}
+          {chatResults.map(({ conversation, hint }) => <button key={conversation.id} className={`conversation-item ${conversation.id === selectedId ? 'active' : ''} ${conversation.unread_count > 0 ? 'unread' : ''}`} onClick={() => openResult(conversation.id)}>
             <span className={`conversation-icon ${conversation.type}`}>{conversation.type === 'general' ? 'Л' : conversation.type === 'closed' ? 'З' : 'Д'}</span>
-            <span className="conversation-copy"><span className="conversation-title"><strong>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? formatTime(conversation.last_message.created_at) : ''}</time>{conversation.has_unread_mention && <span className="mention-badge" aria-label="Есть непрочитанное упоминание">@</span>}{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет'}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
+            <span className="conversation-copy"><span className="conversation-title"><strong>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? formatTime(conversation.last_message.created_at) : ''}</time>{conversation.has_unread_mention && <span className="mention-badge" aria-label="Есть непрочитанное упоминание">@</span>}{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{hint || (conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет')}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
           </button>)}
         </div>
         <div className="sidebar-note">Договоры синхронизируются с B+ только по запросу.</div>

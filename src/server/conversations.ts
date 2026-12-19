@@ -39,6 +39,7 @@ export function serializeConversation(row: Record<string, unknown>): Record<stri
     type: row.type,
     access_type: row.access_type,
     is_participant: Boolean(row.is_participant),
+    participant_names: row.participant_names ?? [],
     title: row.title,
     created_at: iso(row.created_at),
     archived_at: row.archived_at ? iso(row.archived_at) : null,
@@ -159,6 +160,9 @@ function conversationFrom(userParameter: string): string {
 
 function conversationColumns(userParameter: string): string {
   return `c.*, cc.source, cc.external_contract_id, cc.contract_number, cc.client_name_snapshot,
+    ARRAY(SELECT p.display_name FROM conversation_participants cp JOIN users p ON p.id = cp.user_id
+          WHERE cp.conversation_id = c.id AND c.access_type = 'participants'
+          ORDER BY p.display_name, p.id) AS participant_names,
     lm.id AS last_message_id, lm.body AS last_message_body, lm.created_at AS last_message_created_at,
     lm.edited_at AS last_message_edited_at, lm.deleted_at AS last_message_deleted_at,
     lm.display_name AS last_message_author,
