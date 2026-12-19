@@ -29,6 +29,7 @@ export interface Conversation {
   last_activity_at: string;
   unread_count: number;
   has_unread_mention: boolean;
+  first_unread_mention_id?: string | null;
   last_message?: { id: string; body: string; author_name: string; created_at: string; edited_at: string | null; deleted_at: string | null } | null;
   contract?: { external_id: string; number: string; client_name: string } | null;
 }

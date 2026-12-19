@@ -5,9 +5,10 @@ function getAudioContext(): AudioContext {
   return audioContext;
 }
 
-function playTone(context: AudioContext): void {
+function playTone(context: AudioContext, mentioned: boolean): void {
   const start = context.currentTime;
-  [659.25, 880].forEach((frequency, index) => {
+  const tones = mentioned ? [880, 659.25, 1046.5] : [659.25, 880];
+  tones.forEach((frequency, index) => {
     const offset = index * 0.12;
     const oscillator = context.createOscillator();
     const gain = context.createGain();
@@ -32,13 +33,13 @@ export function unlockNotificationSound(): void {
   if (context.state === 'suspended') void context.resume().catch(() => undefined);
 }
 
-export function playMessageNotification(): void {
+export function playMessageNotification(mentioned = false): void {
   const context = getAudioContext();
   if (context.state === 'running') {
-    playTone(context);
+    playTone(context, mentioned);
     return;
   }
   if (context.state === 'suspended') {
-    void context.resume().then(() => playTone(context)).catch(() => undefined);
+    void context.resume().then(() => playTone(context, mentioned)).catch(() => undefined);
   }
 }

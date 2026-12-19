@@ -648,6 +648,22 @@ test('ответы и упоминания работают в общем чат
     .set('X-CSRF-Token', employeeCsrf)
     .send({ body: '@Сотрудник', client_message_id: 'mention-closed-1', mention_user_ids: [employeeId] });
   assert.equal(closedMention.status, 422);
+  const closedPath = '/api/v1/conversations/' + closedChat.body.conversation.id;
+  const mention = (id: string, name: string, key: string) => employeeAgent.post(closedPath + '/messages')
+    .set('X-CSRF-Token', employeeCsrf).send({ body: '@' + name, client_message_id: key, mention_user_ids: [id] });
+  assert.equal((await mention(colleagueId, 'Коллега', 'closed-outsider-at')).status, 422);
+  const first = await mention(adminId, 'Администратор', 'closed-first-at');
+  const second = await mention(adminId, 'Администратор', 'closed-second-at');
+  assert.equal(first.status, 201);
+  assert.equal(second.status, 201);
+  const view = await adminAgent.get(closedPath);
+  assert.equal(view.body.conversation.first_unread_mention_id, first.body.message.id);
+  const read = await adminAgent.post(closedPath + '/read').set('X-CSRF-Token', adminCsrf).send({ message_id: first.body.message.id });
+  assert.equal(read.body.conversation.first_unread_mention_id, second.body.message.id);
+  const edit = await employeeAgent.patch(closedPath + '/messages/' + second.body.message.id)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'Без упоминания', mention_user_ids: [] });
+  assert.equal(edit.status, 200);
+  assert.equal((await adminAgent.get(closedPath)).body.conversation.has_unread_mention, false);
 
   const editedReply = await adminAgent.patch(`/api/v1/conversations/${generalId}/messages/${reply.body.message.id}`)
     .set('X-CSRF-Token', adminCsrf)
@@ -678,7 +694,7 @@ test('ответы и упоминания работают в общем чат
 test('мягкое удаление очищает карточку, сохраняет историю и пересчитывает непрочитанные', async () => {
   const card = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
     .set('X-CSRF-Token', employeeCsrf)
-    .send({ body: 'Комментарий @Сотрудник', client_message_id: 'delete-card-1', entity: { external_id: '1001' }, mention_user_ids: [employeeId] });
+    .send({ body: 'Комментарий @Администратор', client_message_id: 'delete-card-1', entity: { external_id: '1001' }, mention_user_ids: [adminId] });
   assert.equal(card.status, 201);
   const cardId = card.body.message.id as string;
   const removed = await employeeAgent.delete(`/api/v1/conversations/${generalId}/messages/${cardId}`)

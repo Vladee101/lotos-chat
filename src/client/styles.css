@@ -161,7 +161,11 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .conversation-meta { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; }
 .conversation-meta time:empty { display: none; }
 .unread-badge { min-width: 19px; height: 19px; padding: 0 5px; border-radius: 10px; display: inline-grid; place-items: center; background: var(--green); color: #fff; font-size: 10px; font-weight: 750; line-height: 1; }
-.mention-badge { width: 19px; height: 19px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--orange); color: #fff; font-size: 11px; font-weight: 750; }
+.conversation-row { position: relative; }
+.conversation-row:has(.mention-badge) .conversation-item { padding-right: 44px; }
+.mention-badge { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); border: 0; padding: 0; width: 23px; height: 23px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--orange); color: #fff; font-size: 11px; font-weight: 750; }
+.mention-badge::after { content: ""; position: absolute; inset: -10px; }
+.mention-badge:hover { filter: brightness(.9); }
 .conversation-item.unread .conversation-copy small { color: #43544e; font-weight: 650; }
 .conversation-copy small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .archive-label { width: max-content; font-size: 9px; text-transform: uppercase; letter-spacing: .07em; color: #7c7265; background: #ebe7df; padding: 2px 6px; border-radius: 4px; }

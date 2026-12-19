@@ -138,7 +138,7 @@ export default function ChatPage() {
   const [error, setError] = useState('');
   const [contractSearchOpen, setContractSearchOpen] = useState(false);
   const [messageSearchOpen, setMessageSearchOpen] = useState(false);
-  const [messageTarget, setMessageTarget] = useState<{ conversationId: string; messageId: string } | null>(null);
+  const [messageTarget, setMessageTarget] = useState<{ conversationId: string; messageId: string; mention?: boolean } | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [hasNewer, setHasNewer] = useState(false);
   const [newMessages, setNewMessages] = useState(false);
@@ -223,19 +223,26 @@ export default function ChatPage() {
     });
   }, []);
 
-  const markRead = useCallback((conversationId: string, messageId: string) => {
+  const markRead = useCallback((conversationId: string, messageId: string, partial = false) => {
     if (readMessagesRef.current.get(conversationId) === messageId) return;
     readMessagesRef.current.set(conversationId, messageId);
-    setConversations((items) => items.map((item) => item.id === conversationId ? { ...item, unread_count: 0, has_unread_mention: false } : item));
-    void api(`/conversations/${conversationId}/read`, {
+    if (!partial) setConversations((items) => items.map((item) => item.id === conversationId ? { ...item, unread_count: 0, has_unread_mention: false, first_unread_mention_id: null } : item));
+    void api<{ conversation: Conversation }>(`/conversations/${conversationId}/read`, {
       method: 'POST',
       body: JSON.stringify({ message_id: messageId }),
+    }).then(({ conversation }) => {
+      if (!partial || readMessagesRef.current.get(conversationId) !== messageId) return;
+      setConversations(items => items.map(item => item.id === conversationId ? {
+        ...item, unread_count: conversation.unread_count, has_unread_mention: conversation.has_unread_mention,
+        first_unread_mention_id: conversation.first_unread_mention_id,
+      } : item));
     }).catch(() => {
       if (readMessagesRef.current.get(conversationId) === messageId) readMessagesRef.current.delete(conversationId);
     });
   }, []);
 
   const markLatestRead = useCallback(() => {
+    if (messageTargetRef.current?.mention) return;
     if (document.visibilityState !== 'visible') return;
     const element = scrollRef.current;
     const nearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 100;
@@ -302,7 +309,7 @@ export default function ChatPage() {
     const mentionsUser = Boolean(user && message.mentions.some((mention) => mention.user_id === user.id));
     const viewingTarget = isSelected && Boolean(messageTargetRef.current);
     rememberMessageId(seenMessageIdsRef.current, message.id);
-    if (isNew && !isOwn) playMessageNotification();
+    if (isNew && !isOwn) playMessageNotification(mentionsUser);
     const element = isSelected ? scrollRef.current : null;
     const nearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 100;
     const shouldMarkRead = isNew && isSelected && !viewingTarget && nearBottom && document.visibilityState === 'visible';
@@ -319,6 +326,7 @@ export default function ChatPage() {
       },
       unread_count: shouldMarkRead ? 0 : (item.unread_count ?? 0) + (isNew && !isOwn ? 1 : 0),
       has_unread_mention: shouldMarkRead ? false : Boolean(item.has_unread_mention || (isNew && !isOwn && mentionsUser)),
+      first_unread_mention_id: shouldMarkRead ? null : (item.has_unread_mention && item.first_unread_mention_id) || (isNew && !isOwn && mentionsUser ? message.id : null),
     } : item));
     if (shouldMarkRead) markRead(message.conversation_id, message.id);
     if (!isSelected) return;
@@ -412,11 +420,6 @@ export default function ChatPage() {
       setHasNewer(Boolean(history.has_newer));
       if (target) {
         setHighlightedMessageId(target.messageId);
-        requestAnimationFrame(() => {
-          if (!cancelled && historyVersionRef.current === historyVersion) {
-            document.getElementById(`message-${target.messageId}`)?.scrollIntoView({ block: 'center' });
-          }
-        });
       } else {
         scrollBottom();
       }
@@ -427,6 +430,21 @@ export default function ChatPage() {
       .finally(() => { if (!cancelled && historyVersionRef.current === historyVersion) setLoading(false); });
     return () => { cancelled = true; };
   }, [selectedId, messageTarget, scrollBottom, markRead, loadParticipants]);
+
+  useEffect(() => {
+    if (loading || !messageTarget || messageTarget.conversationId !== selectedId ||
+        highlightedMessageId !== messageTarget.messageId) return;
+    const element = document.getElementById(`message-${messageTarget.messageId}`);
+    if (!element) return;
+    element.scrollIntoView({ block: 'center' });
+    if (!messageTarget.mention) return;
+    const readTarget = () => {
+      if (document.visibilityState === 'visible') markRead(selectedId, messageTarget.messageId, true);
+    };
+    readTarget();
+    document.addEventListener('visibilitychange', readTarget);
+    return () => document.removeEventListener('visibilitychange', readTarget);
+  }, [loading, messageTarget, highlightedMessageId, selectedId, markRead]);
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -473,7 +491,7 @@ export default function ChatPage() {
     const element = scrollRef.current;
     const nearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 100;
     const latest = history.messages[history.messages.length - 1];
-    if (latest && !history.has_newer && nearBottom && document.visibilityState === 'visible') markRead(id, latest.id);
+    if (latest && !target && !history.has_newer && nearBottom && document.visibilityState === 'visible') markRead(id, latest.id);
   }, [markRead, receiveMessage]);
   useEffect(() => { syncRef.current = syncCurrent; }, [syncCurrent]);
 
@@ -553,7 +571,7 @@ export default function ChatPage() {
     const pending = pendingRef.current;
     const supportsDiscussion = currentRef.current?.type === 'general' || currentRef.current?.type === 'contract';
     const replyToId = supportsDiscussion ? replyTo?.id : undefined;
-    const mentionUserIds = supportsDiscussion ? composerMentions.map((mention) => mention.user_id) : [];
+    const mentionUserIds = composerMentions.map((mention) => mention.user_id);
     const sameEntity = JSON.stringify(pending?.entity) === JSON.stringify(entity);
     const sameMentions = JSON.stringify(pending?.mentionUserIds) === JSON.stringify(mentionUserIds);
     const id = pending && pending.conversationId === conversationId && pending.body === normalized && sameEntity && sameMentions && pending.replyToId === replyToId ? pending.id : crypto.randomUUID();
@@ -786,7 +804,7 @@ export default function ChatPage() {
     role: item.role,
     is_active: item.is_active,
   })), [participants]);
-  const availableMentionEmployees = displayCurrent?.type === 'contract' && displayCurrent.access_type === 'participants'
+  const availableMentionEmployees = displayCurrent?.access_type === 'participants'
     ? participantEmployees : undefined;
   const participantNames = participants.map((item) => item.display_name).join(', ');
   const subtitle = displayCurrent?.type === 'general'
@@ -818,10 +836,17 @@ export default function ChatPage() {
         <div className="conversation-list">
           {conversations.length === 0 && <div className="sidebar-skeleton"><span /><span /><span /></div>}
           {!!conversations.length && !chatResults.length && <div className="empty-state compact" role="status"><strong>Чаты не найдены</strong><p>Проверьте название, имя участника, клиента или номер договора.</p></div>}
-          {chatResults.map(({ conversation, hint }) => <button key={conversation.id} className={`conversation-item ${conversation.id === selectedId ? 'active' : ''} ${conversation.unread_count > 0 ? 'unread' : ''}`} onClick={() => openResult(conversation.id)}>
+          {chatResults.map(({ conversation, hint }) => <div key={conversation.id} className="conversation-row"><button className={`conversation-item ${conversation.id === selectedId ? 'active' : ''} ${conversation.unread_count > 0 ? 'unread' : ''}`} onClick={() => { setMessageTarget(null); openResult(conversation.id); }}>
             <span className={`conversation-icon ${conversation.type}`}>{conversation.type === 'general' ? 'Л' : conversation.type === 'closed' ? 'З' : 'Д'}</span>
-            <span className="conversation-copy"><span className="conversation-title"><strong>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? formatTime(conversation.last_message.created_at) : ''}</time>{conversation.has_unread_mention && <span className="mention-badge" aria-label="Есть непрочитанное упоминание">@</span>}{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{hint || (conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет')}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
-          </button>)}
+            <span className="conversation-copy"><span className="conversation-title"><strong>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? formatTime(conversation.last_message.created_at) : ''}</time>{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{hint || (conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет')}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
+          </button>
+          {conversation.has_unread_mention && conversation.first_unread_mention_id && <button
+            className="mention-badge" aria-label={`К первому непрочитанному упоминанию в чате «${conversation.title}»`}
+            title="К первому непрочитанному упоминанию" onClick={() => {
+              setMessageTarget({ conversationId: conversation.id, messageId: conversation.first_unread_mention_id!, mention: true });
+              openResult(conversation.id);
+            }}>@</button>}
+          </div>)}
         </div>
         <div className="sidebar-note">Договоры синхронизируются с B+ только по запросу.</div>
       </aside>
@@ -835,7 +860,7 @@ export default function ChatPage() {
           <div className="chat-header-actions">
             {displayCurrent && <button className="button button-secondary" onClick={() => setMessageSearchOpen(true)}>Поиск</button>}
             {displayCurrent?.access_type === 'participants' && displayCurrent.is_participant && !displayCurrent.archived_at && <button className="button button-secondary" onClick={() => setInviteOpen(true)}>Пригласить</button>}
-            {displayCurrent?.type === 'contract' && canSend && <button className="button button-secondary" onClick={() => setCallOpen(true)}>Позвать</button>}
+            {canSend && <button className="button button-secondary" onClick={() => setCallOpen(true)}>Позвать</button>}
             {displayCurrent?.contract && <button className="button button-secondary" onClick={() => openExternal(displayCurrent.contract!.external_id)}>Открыть договор ↗</button>}
           </div>
         </header>
@@ -873,7 +898,7 @@ export default function ChatPage() {
                     <span>{replyPreview(message.reply_to)}</span>
                   </button>}
                   {editing ? <form className="message-edit" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}>
-                    <MentionTextarea enabled={supportsDiscussion} availableEmployees={availableMentionEmployees} value={editBody} onChange={setEditBody} mentions={editMentions} onMentionsChange={setEditMentions} rows={3} autoFocus ariaLabel="Редактирование сообщения" onKeyDown={(event) => {
+                    <MentionTextarea excludeId={user?.id} availableEmployees={availableMentionEmployees} value={editBody} onChange={setEditBody} mentions={editMentions} onMentionsChange={setEditMentions} rows={3} autoFocus ariaLabel="Редактирование сообщения" onKeyDown={(event) => {
                       if (event.key === 'Escape') { event.preventDefault(); cancelEditing(); }
                       if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void saveEdit(); }
                     }} />
@@ -904,7 +929,7 @@ export default function ChatPage() {
               </div>
             </article>;
           })}
-          {hasNewer && <button className="load-more" onClick={showLatest}>К последним сообщениям ↓</button>}
+          {(hasNewer || messageTarget?.mention) && <button className="load-more" onClick={showLatest}>К последним сообщениям ↓</button>}
           {newMessages && <button className="new-messages" onClick={showLatest}>Новые сообщения ↓</button>}
         </div>
 
@@ -913,7 +938,7 @@ export default function ChatPage() {
             <div><strong>Ответ: {replyTo.author.display_name}</strong><span>{messagePreview(replyTo)}</span></div>
             <button type="button" className="icon-button" onClick={() => setReplyTo(null)} aria-label="Отменить ответ">×</button>
           </div>}
-          {displayCurrent?.archived_at ? <div className="archived-notice">Чат переведён в архив. История доступна, отправка недоступна.</div> : displayCurrent?.access_type === 'participants' && !displayCurrent.is_participant ? <div className="readonly-notice">{displayCurrent.type === 'contract' ? 'Чат договора' : 'Закрытый чат'}: режим только чтения. Отправка станет доступна после приглашения.</div> : <form className="composer" onSubmit={submit}><MentionTextarea enabled={supportsDiscussion} availableEmployees={availableMentionEmployees} inputRef={composerRef} value={composer} onChange={updateComposer} mentions={composerMentions} onMentionsChange={updateComposerMentions} placeholder="Напишите сообщение…" ariaLabel="Текст сообщения" onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(e); } }} /><button className="send-button" disabled={sending || !composer.trim() || !selectedId} aria-label="Отправить сообщение">{sending ? <span className="loader loader-light" /> : '→'}</button></form>}
+          {displayCurrent?.archived_at ? <div className="archived-notice">Чат переведён в архив. История доступна, отправка недоступна.</div> : displayCurrent?.access_type === 'participants' && !displayCurrent.is_participant ? <div className="readonly-notice">{displayCurrent.type === 'contract' ? 'Чат договора' : 'Закрытый чат'}: режим только чтения. Отправка станет доступна после приглашения.</div> : <form className="composer" onSubmit={submit}><MentionTextarea excludeId={user?.id} availableEmployees={availableMentionEmployees} inputRef={composerRef} value={composer} onChange={updateComposer} mentions={composerMentions} onMentionsChange={updateComposerMentions} placeholder="Напишите сообщение…" ariaLabel="Текст сообщения" onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(e); } }} /><button className="send-button" disabled={sending || !composer.trim() || !selectedId} aria-label="Отправить сообщение">{sending ? <span className="loader loader-light" /> : '→'}</button></form>}
           <div className="composer-hint">{sending ? 'Отправляется…' : 'Enter — отправить · Shift + Enter — новая строка'}<span>{composer.length}/4000</span></div>
         </footer>
       </section>
@@ -952,7 +977,7 @@ export default function ChatPage() {
     {messageSearchOpen && displayCurrent && <MessageSearch conversationId={displayCurrent.id} conversationTitle={displayCurrent.title} onClose={() => setMessageSearchOpen(false)} onSelect={openMessageResult} />}
     {contractSearchOpen && <ContractSearch allowCard={displayCurrent?.type === 'general'} onClose={() => setContractSearchOpen(false)} onOpenChat={openChat} onSendCard={async (contract) => { await sendMessage('', { external_id: contract.id }); }} />}
     {pickerOpen && <EmployeePicker title="Новый закрытый чат" actionLabel="Создать чат" busyLabel="Создаём…" allowTitle busy={pickerBusyId} excludeUserIds={user ? [user.id] : []} onClose={() => setPickerOpen(false)} onPick={createClosedChat} />}
-    {callOpen && <EmployeePicker title="Позвать в обсуждение" actionLabel="Позвать" busyLabel="Добавляем…" availableEmployees={participantEmployees} hint="Выберите уже приглашённого участника. Сотрудник будет упомянут в сообщении; допишите контекст и отправьте его в чат договора." busy={pickerBusyId} excludeUserIds={[...(user ? [user.id] : []), ...composerMentions.map((mention) => mention.user_id)]} onClose={() => setCallOpen(false)} onPick={callEmployee} />}
+    {callOpen && <EmployeePicker title="Позвать в обсуждение" actionLabel="Позвать" busyLabel="Добавляем…" availableEmployees={availableMentionEmployees} hint="Выберите сотрудника, допишите сообщение и отправьте его в чат." busy={pickerBusyId} excludeUserIds={[...(user ? [user.id] : []), ...composerMentions.map((mention) => mention.user_id)]} onClose={() => setCallOpen(false)} onPick={callEmployee} />}
     {inviteOpen && <EmployeePicker title="Пригласить в чат" actionLabel="Пригласить" busyLabel="Приглашаем…" hint="Отметьте одного или нескольких сотрудников. Выбор сохраняется при поиске." busy={pickerBusyId} excludeUserIds={participants.map((item) => item.user_id)} onClose={() => setInviteOpen(false)} onPickMany={inviteEmployees} />}
   </Shell>;
 }

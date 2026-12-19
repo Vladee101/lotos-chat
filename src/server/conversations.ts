@@ -45,7 +45,8 @@ export function serializeConversation(row: Record<string, unknown>): Record<stri
     archived_at: row.archived_at ? iso(row.archived_at) : null,
     last_activity_at: iso(row.last_activity_at),
     unread_count: Number(row.unread_count ?? 0),
-    has_unread_mention: Boolean(row.has_unread_mention),
+    has_unread_mention: Boolean(row.first_unread_mention_id),
+    first_unread_mention_id: row.first_unread_mention_id ?? null,
     last_message: row.last_message_id ? {
       id: row.last_message_id,
       body: row.last_message_deleted_at ? '' : row.last_message_body,
@@ -174,13 +175,14 @@ function conversationColumns(userParameter: string): string {
        AND (cr.last_read_message_id IS NULL
             OR (unread.created_at, unread.id) > (read_message.created_at, read_message.id))
     ) AS unread_count,
-    EXISTS(SELECT 1 FROM messages mentioned
+    (SELECT mentioned.id FROM messages mentioned
            JOIN message_mentions unread_mention ON unread_mention.message_id = mentioned.id
            WHERE mentioned.conversation_id = c.id AND unread_mention.user_id = ${userParameter}
              AND mentioned.author_id <> ${userParameter} AND mentioned.deleted_at IS NULL
              AND (cr.last_read_message_id IS NULL
                   OR (mentioned.created_at, mentioned.id) > (read_message.created_at, read_message.id))
-    ) AS has_unread_mention`;
+           ORDER BY mentioned.created_at, mentioned.id LIMIT 1
+    ) AS first_unread_mention_id`;
 }
 
 async function authorizeConversation(db: DbClient, user: AuthUser, row: Record<string, unknown>): Promise<void> {
@@ -514,6 +516,7 @@ interface ExistingMention {
 
 async function replaceMentions(
   db: DbClient,
+  authorId: string,
   messageId: string,
   body: string,
   ids: string[],
@@ -531,14 +534,15 @@ async function replaceMentions(
     [ids, conversation.id],
   );
   const byId = new Map(users.rows.map((row) => [row.id, row]));
-  const participantsOnly = conversation.type === 'contract' && conversation.access_type === 'participants';
+  const participantsOnly = conversation.access_type === 'participants';
   for (const id of ids) {
+    if (id === authorId && !previous.has(id)) throw errors.validation('Нельзя упомянуть себя');
     const mentionedUser = byId.get(id);
     if (!mentionedUser || (!mentionedUser.is_active && !previous.has(id))) {
       throw errors.validation('Упомянуть можно только активного сотрудника');
     }
     if (participantsOnly && !mentionedUser.participant && !previous.has(id)) {
-      throw errors.validation('В закрытом чате договора можно упоминать только его участников');
+      throw errors.validation('В этом чате можно упоминать только его участников');
     }
     const displayName = previous.get(id) ?? mentionedUser.display_name;
     if (!body.includes(`@${displayName}`)) continue;
@@ -589,7 +593,6 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
     if (!canSendMessage(user, access, participant)) throw errors.access();
     if (contract && conversation.type !== 'general') throw errors.validation('Карточку договора можно отправить только в общий чат');
     if (replyToId && conversation.type === 'closed') throw errors.validation('Ответы доступны только в общем чате и чатах договоров');
-    if (mentionIds.length && conversation.type === 'closed') throw errors.validation('Упоминания доступны только в общем чате и чатах договоров');
     if (replyToId) {
       const target = await client.query(
         'SELECT id FROM messages WHERE id = $1 AND conversation_id = $2',
@@ -603,7 +606,7 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
       [conversationId, user.id, body, clientMessageId, replyToId],
     );
     const id = inserted.rows[0].id;
-    await replaceMentions(client, id, body, mentionIds, conversation);
+    await replaceMentions(client, user.id, id, body, mentionIds, conversation);
     if (contract) {
       await client.query(
         `INSERT INTO message_entity_links
@@ -748,8 +751,7 @@ async function mutateMessage(
     );
     const mentionIds = inputMentionIds === undefined
       ? existingMentions.rows.map((mention) => mention.user_id) : messageMentionIds(inputMentionIds);
-    if (mentionIds.length && conversation.type === 'closed') throw errors.validation('Упоминания доступны только в общем чате и чатах договоров');
-    await replaceMentions(client, messageId, body, mentionIds, conversation, existingMentions.rows);
+    await replaceMentions(client, user.id, messageId, body, mentionIds, conversation, existingMentions.rows);
     await client.query('UPDATE messages SET body = $1, edited_at = now() WHERE id = $2', [body, messageId]);
   }).catch((error) => {
     if (error instanceof Error && error.message === 'ARCHIVED') {

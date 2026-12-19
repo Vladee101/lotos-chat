@@ -10,6 +10,7 @@ interface MentionTextareaProps {
   onMentionsChange: (mentions: MessageMention[]) => void;
   enabled?: boolean;
   availableEmployees?: User[];
+  excludeId?: string;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
   disabled?: boolean;
   autoFocus?: boolean;
@@ -26,6 +27,7 @@ export default function MentionTextarea({
   onMentionsChange,
   enabled = true,
   availableEmployees,
+  excludeId,
   inputRef,
   disabled,
   autoFocus,
@@ -50,7 +52,7 @@ export default function MentionTextarea({
     setError('');
     if (availableEmployees) {
       const normalized = query.trim().toLowerCase();
-      setEmployees(availableEmployees.filter((employee) => employee.is_active !== false
+      setEmployees(availableEmployees.filter((employee) => employee.id !== excludeId && employee.is_active !== false
         && (!normalized || employee.display_name.toLowerCase().includes(normalized) || employee.login.toLowerCase().includes(normalized))));
       setActiveIndex(0);
       setLoading(false);
@@ -61,7 +63,7 @@ export default function MentionTextarea({
     api<{ users: User[] }>(`/users?q=${encodeURIComponent(query)}`)
       .then((result) => {
         if (!cancelled) {
-          setEmployees(result.users);
+          setEmployees(result.users.filter(employee => employee.id !== excludeId));
           setActiveIndex(0);
         }
       })
@@ -70,13 +72,13 @@ export default function MentionTextarea({
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [open, query, availableEmployees]);
+  }, [open, query, availableEmployees, excludeId]);
 
   function update(nextValue: string, nextCaret: number) {
     onChange(nextValue);
     onMentionsChange(mentions.filter((mention) => nextValue.includes(`@${mention.display_name}`)));
-    const match = nextValue.slice(0, nextCaret).match(/(?:^|\s)@([^\s@]*)$/u);
-    if (!enabled || !match) {
+    const match = nextValue.slice(0, nextCaret).match(/(?:^|\s)@([^@\n]{0,150})$/u);
+    if (!enabled || !match || mentions.some(m => match[1].startsWith(m.display_name + ' '))) {
       setOpen(false);
       return;
     }
@@ -104,7 +106,8 @@ export default function MentionTextarea({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (open && employees.length) {
+    if (open && loading && event.key === 'Enter') { event.preventDefault(); return; }
+    if (open && !loading && !error && employees.length) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         setActiveIndex((index) => (index + 1) % employees.length);
@@ -166,13 +169,8 @@ export default function MentionTextarea({
         aria-selected={index === activeIndex}
         className={index === activeIndex ? 'active' : ''}
         key={employee.id}
-        onPointerDown={(event) => {
-          event.preventDefault();
-          selectEmployee(employee);
-        }}
-        onClick={(event) => {
-          if (event.detail === 0) selectEmployee(employee);
-        }}
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => selectEmployee(employee)}
       >
         <strong>{employee.display_name}</strong><small>{employee.login}</small>
       </button>)}
