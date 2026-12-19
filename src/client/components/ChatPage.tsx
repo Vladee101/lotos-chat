@@ -720,21 +720,19 @@ export default function ChatPage() {
     } finally { setRenaming(false); }
   }
 
-  async function createClosedChat(employee: User, chatTitle: string) {
-    setPickerBusyId(employee.id);
+  async function createClosedChat(ids: string[], chatTitle: string) {
+    setPickerBusyId('create');
     setError('');
     try {
       const result = await api<{ conversation: Conversation }>('/conversations', {
         method: 'POST',
-        body: JSON.stringify({ participant_id: employee.id, title: chatTitle || undefined }),
+        body: JSON.stringify({ participant_ids: ids, title: chatTitle || undefined }),
       });
       setConversations(items => items.some(item => item.id === result.conversation.id)
         ? items.map(item => item.id === result.conversation.id ? result.conversation : item) : [result.conversation, ...items]);
       setPickerOpen(false);
       setMessageTarget(null);
       openResult(result.conversation.id);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Не удалось создать закрытый чат');
     } finally { setPickerBusyId(null); }
   }
 
@@ -874,7 +872,7 @@ export default function ChatPage() {
           {!!conversations.length && !chatResults.length && <div className="empty-state compact" role="status"><strong>Чаты не найдены</strong><p>Проверьте название, имя участника, клиента или номер договора.</p></div>}
           {chatResults.map(({ conversation, hint }) => <div key={conversation.id} className="conversation-row"><button className={`conversation-item ${conversation.id === selectedId ? 'active' : ''} ${conversation.unread_count > 0 ? 'unread' : ''}`} onClick={() => { setMessageTarget(null); openResult(conversation.id); }}>
             <span className={`conversation-icon ${conversation.type}`}><ChatIcon chat={conversation} /></span>
-            <span className="conversation-copy"><span className="conversation-title"><strong>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? formatTime(conversation.last_message.created_at) : ''}</time>{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{hint || (conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет')}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
+            <span className="conversation-copy"><span className="conversation-title"><strong title={conversation.title}>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? formatTime(conversation.last_message.created_at) : ''}</time>{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{hint || (conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет')}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
           </button>
           {conversation.has_unread_mention && conversation.first_unread_mention_id && <button
             className="mention-badge" aria-label={`К первому непрочитанному упоминанию в чате «${conversation.title}»`}
@@ -1031,7 +1029,7 @@ export default function ChatPage() {
         </div>
       </form>
     </Modal>}
-    {pickerOpen && <EmployeePicker title="Новый закрытый чат" actionLabel="Открыть" busyLabel="Открываем…" allowTitle hint="Без названия откроется личная переписка с сотрудником. Укажите название, чтобы создать отдельный чат." busy={pickerBusyId} excludeUserIds={user ? [user.id] : []} onClose={() => setPickerOpen(false)} onPick={createClosedChat} />}
+    {pickerOpen && <EmployeePicker title="Новый закрытый чат" actionLabel="Создать чат" busyLabel="Открываем…" allowTitle hint="Выберите одного сотрудника для личной переписки или нескольких для новой группы. С указанным названием всегда создаётся отдельный чат." busy={pickerBusyId} excludeUserIds={user ? [user.id] : []} onClose={() => setPickerOpen(false)} onPickMany={createClosedChat} />}
     {callOpen && <EmployeePicker title="Позвать в обсуждение" actionLabel="Позвать" busyLabel="Добавляем…" availableEmployees={availableMentionEmployees} hint="Выберите сотрудника, допишите сообщение и отправьте его в чат." busy={pickerBusyId} excludeUserIds={[...(user ? [user.id] : []), ...composerMentions.map((mention) => mention.user_id)]} onClose={() => setCallOpen(false)} onPick={callEmployee} />}
     {inviteOpen && <EmployeePicker title="Пригласить в чат" actionLabel="Пригласить" busyLabel="Приглашаем…" hint="Отметьте одного или нескольких сотрудников. Выбор сохраняется при поиске." busy={pickerBusyId} excludeUserIds={participants.map((item) => item.user_id)} onClose={() => setInviteOpen(false)} onPickMany={inviteEmployees} />}
   </Shell>;

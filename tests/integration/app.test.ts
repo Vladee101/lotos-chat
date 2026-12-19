@@ -1312,6 +1312,25 @@ test('личный чат создаётся один раз, группа по�
   assert.equal((await create()).body.conversation.id, next.body.conversation.id);
 });
 
+test('создание группы не меняет личную переписку и проверяет весь состав', async () => {
+  const create = (participant_ids: string[], title?: string) => employeeAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', employeeCsrf).send({ participant_ids, title });
+  assert.equal((await create([])).status, 422);
+  assert.equal((await create([adminId, blockedUserId], 'Отменённая группа')).status, 422);
+  assert.equal((await pool.query("SELECT id FROM conversations WHERE title = 'Отменённая группа'")).rowCount, 0);
+  const personal = await create([colleagueId]);
+  const group = await create([colleagueId, adminId, colleagueId]);
+  assert.equal(group.status, 201);
+  assert.notEqual(group.body.conversation.id, personal.body.conversation.id);
+  assert.equal(group.body.conversation.automatic_title, true);
+  assert.equal(group.body.conversation.participant_names.length, 3);
+  assert.equal(group.body.conversation.peer_name, null);
+  assert.equal(group.body.conversation.can_rename, true);
+  const named = await create([adminId, colleagueId], 'Отдел');
+  assert.equal(named.body.conversation.title, 'Отдел');
+  assert.equal((await create([colleagueId])).body.conversation.id, personal.body.conversation.id);
+});
+
 test('WebSocket доставляет закрытый чат участникам и администратору-неучастнику', async () => {
   const adminSession = await createSession(adminId);
   const adminSocket = await openRealtime(`lotos_session=${encodeURIComponent(adminSession.token)}`);

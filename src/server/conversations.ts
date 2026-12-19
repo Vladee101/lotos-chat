@@ -858,21 +858,20 @@ export async function findOrCreateContractChat(user: AuthUser, externalId: strin
 
 export async function createClosedChat(
   user: AuthUser,
-  input: { participantId: unknown; title: unknown },
+  input: { participantIds: unknown; title: unknown },
 ): Promise<{ conversation: Record<string, unknown>; created: boolean }> {
-  const participantId = uuid(input.participantId, 'participant_id').toLowerCase();
-  if (participantId === user.id) throw errors.validation('Нельзя создать закрытый чат с самим собой');
+  if (!Array.isArray(input.participantIds) || !input.participantIds.length) throw errors.validation('Выберите сотрудников');
+  const ids = [...new Set(input.participantIds.map(id => uuid(id, 'participant_ids').toLowerCase()))];
+  if (ids.includes(user.id)) throw errors.validation('Вы уже входите в состав чата');
   const title = optionalString(input.title, 255);
-  const invitee = await pool.query<{ display_name: string; is_active: boolean }>(
-    'SELECT display_name, is_active FROM users WHERE id = $1',
-    [participantId],
-  );
-  if (!invitee.rows[0]) throw errors.notFound('USER_NOT_FOUND', 'Пользователь не найден');
-  if (!invitee.rows[0].is_active) throw errors.validation('Пригласить можно только активного сотрудника');
 
   const { conversationId, created } = await withTransaction(async (client) => {
-    if (!title) {
-      const pair = [user.id, participantId].sort();
+    const invitees = await client.query<{ is_active: boolean }>(
+      'SELECT is_active FROM users WHERE id = ANY($1::uuid[]) ORDER BY id FOR SHARE', [ids]);
+    if (invitees.rows.length !== ids.length) throw errors.notFound('USER_NOT_FOUND', 'Пользователь не найден');
+    if (invitees.rows.some(row => !row.is_active)) throw errors.validation('Пригласить можно только активных сотрудников');
+    if (!title && ids.length === 1) {
+      const pair = [user.id, ids[0]].sort();
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [pair.join(':')]);
       const candidates = await client.query<{ id: string }>(
         `SELECT c.id FROM conversations c
@@ -898,8 +897,9 @@ export async function createClosedChat(
     const id = inserted.rows[0].id;
     await client.query(
       `INSERT INTO conversation_participants (conversation_id, user_id, member_role)
-       VALUES ($1, $2, 'owner'), ($1, $3, 'member')`,
-      [id, user.id, participantId],
+       SELECT $1, member_id, CASE WHEN member_id = $2 THEN 'owner' ELSE 'member' END
+       FROM unnest($3::uuid[]) AS members(member_id)`,
+      [id, user.id, [user.id, ...ids]],
     );
     return { conversationId: id, created: true };
   });

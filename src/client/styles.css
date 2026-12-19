@@ -154,8 +154,8 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .conversation-icon { width: 39px; height: 39px; border-radius: 11px 11px 11px 4px; flex: 0 0 auto; display: grid; place-items: center; background: #dde8e1; color: var(--green); font-family: Georgia, serif; font-size: 19px; }
 .conversation-icon.contract { background: #eee9df; color: #91653f; }
 .conversation-icon.closed { background: #e7ebf5; color: #46618f; }
-.conversation-copy { min-width: 0; flex: 1; display: grid; gap: 5px; }
-.conversation-title { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
+.conversation-copy { min-width: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
+.conversation-title { min-width: 0; display: flex; gap: 8px; justify-content: space-between; align-items: center; }
 .conversation-title strong { min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-title time { font-size: 10px; color: var(--muted); font-weight: 400; }
 .conversation-meta { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; }
@@ -382,7 +382,7 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .employee-item:has(input:checked) { background: #edf6f2; }
 .invite-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
 .employee-copy { flex: 1; min-width: 0; display: grid; gap: 3px; }
-.employee-copy strong { font-size: 14px; }
+.employee-copy strong { font-size: 14px; overflow-wrap: anywhere; }
 .employee-copy small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 
 @media (max-width: 680px) {

@@ -34,7 +34,7 @@ conversationsRouter.get('/', asyncRoute(async (req, res) => {
 
 conversationsRouter.post('/', asyncRoute(async (req, res) => {
   const { conversation, created } = await createClosedChat(req.user!, {
-    participantId: req.body?.participant_id,
+    participantIds: req.body?.participant_ids === undefined ? [req.body?.participant_id] : req.body.participant_ids,
     title: req.body?.title,
   });
   res.status(created ? 201 : 200).json({ conversation });

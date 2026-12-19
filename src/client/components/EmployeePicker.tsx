@@ -12,7 +12,7 @@ export default function EmployeePicker({ title, actionLabel, busyLabel, allowTit
   availableEmployees?: User[];
   hint?: string;
   onClose: () => void;
-  onPickMany?: (ids: string[]) => Promise<void>;
+  onPickMany?: (ids: string[], title: string) => Promise<void>;
   onPick?: (employee: User, chatTitle: string) => Promise<void>;
 }) {
   const [query, setQuery] = useState('');
@@ -42,7 +42,7 @@ export default function EmployeePicker({ title, actionLabel, busyLabel, allowTit
   async function submitSelection() {
     if (!onPickMany || busy || !ids.length) return;
     setError('');
-    try { await onPickMany(ids); }
+    try { await onPickMany(ids, chatTitle.trim()); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось пригласить сотрудников'); }
   }
   const normalized = query.trim().toLowerCase();
@@ -74,7 +74,7 @@ export default function EmployeePicker({ title, actionLabel, busyLabel, allowTit
       {onPickMany && <div className="invite-actions">
         <button className="text-button" disabled={!!busy || !ids.length} onClick={() => setSelected([])}>Сбросить</button>
         <button className="button button-primary" disabled={!!busy || !ids.length} onClick={() => void submitSelection()}>
-          {busy ? busyLabel : actionLabel + ' (' + ids.length + ')'}
+          {busy ? busyLabel : (allowTitle && ids.length === 1 && !chatTitle.trim() ? 'Открыть' : actionLabel) + ' (' + ids.length + ')'}
         </button>
       </div>}
     </div>
