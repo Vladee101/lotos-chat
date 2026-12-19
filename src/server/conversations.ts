@@ -34,13 +34,22 @@ function iso(value: unknown): string {
 }
 
 export function serializeConversation(row: Record<string, unknown>): Record<string, unknown> {
+  const members = (row.members ?? []) as { name: string; self: boolean }[];
+  const peers = members.filter(member => !member.self).map(member => member.name);
+  const automatic = row.type === 'closed' && Boolean(row.automatic_title);
+  const personalTitle = peers.slice(0, 2).join(', ') + (peers.length > 2 ? ` и ещё ${peers.length - 2}` : '');
   return {
     id: row.id,
     type: row.type,
     access_type: row.access_type,
     is_participant: Boolean(row.is_participant),
-    participant_names: row.participant_names ?? [],
-    title: row.title,
+    participant_names: members.map(member => member.name),
+    ...(row.type === 'closed' ? {
+      automatic_title: automatic,
+      can_rename: Boolean(row.is_creator && row.is_participant && !row.archived_at),
+      peer_name: members.length === 2 && peers.length === 1 ? peers[0] : null,
+    } : {}),
+    title: automatic ? personalTitle || 'Закрытый чат' : row.title,
     created_at: iso(row.created_at),
     archived_at: row.archived_at ? iso(row.archived_at) : null,
     last_activity_at: iso(row.last_activity_at),
@@ -161,9 +170,11 @@ function conversationFrom(userParameter: string): string {
 
 function conversationColumns(userParameter: string): string {
   return `c.*, cc.source, cc.external_contract_id, cc.contract_number, cc.client_name_snapshot,
-    ARRAY(SELECT p.display_name FROM conversation_participants cp JOIN users p ON p.id = cp.user_id
+    c.created_by = ${userParameter} AS is_creator,
+    ARRAY(SELECT json_build_object('name', p.display_name, 'self', cp.user_id = ${userParameter})
+          FROM conversation_participants cp JOIN users p ON p.id = cp.user_id
           WHERE cp.conversation_id = c.id AND c.access_type = 'participants'
-          ORDER BY p.display_name, p.id) AS participant_names,
+          ORDER BY p.display_name, p.id) AS members,
     lm.id AS last_message_id, lm.body AS last_message_body, lm.created_at AS last_message_created_at,
     lm.edited_at AS last_message_edited_at, lm.deleted_at AS last_message_deleted_at,
     lm.display_name AS last_message_author,
@@ -848,8 +859,8 @@ export async function findOrCreateContractChat(user: AuthUser, externalId: strin
 export async function createClosedChat(
   user: AuthUser,
   input: { participantId: unknown; title: unknown },
-): Promise<Record<string, unknown>> {
-  const participantId = uuid(input.participantId, 'participant_id');
+): Promise<{ conversation: Record<string, unknown>; created: boolean }> {
+  const participantId = uuid(input.participantId, 'participant_id').toLowerCase();
   if (participantId === user.id) throw errors.validation('Нельзя создать закрытый чат с самим собой');
   const title = optionalString(input.title, 255);
   const invitee = await pool.query<{ display_name: string; is_active: boolean }>(
@@ -859,11 +870,30 @@ export async function createClosedChat(
   if (!invitee.rows[0]) throw errors.notFound('USER_NOT_FOUND', 'Пользователь не найден');
   if (!invitee.rows[0].is_active) throw errors.validation('Пригласить можно только активного сотрудника');
 
-  const conversationId = await withTransaction(async (client) => {
+  const { conversationId, created } = await withTransaction(async (client) => {
+    if (!title) {
+      const pair = [user.id, participantId].sort();
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [pair.join(':')]);
+      const candidates = await client.query<{ id: string }>(
+        `SELECT c.id FROM conversations c
+         JOIN conversation_participants a ON a.conversation_id = c.id AND a.user_id = $1
+         JOIN conversation_participants b ON b.conversation_id = c.id AND b.user_id = $2
+         WHERE c.type = 'closed' AND c.automatic_title AND c.archived_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM conversation_participants x
+                           WHERE x.conversation_id = c.id AND x.user_id NOT IN ($1, $2))
+         ORDER BY c.last_activity_at DESC, c.id FOR UPDATE OF c`, pair);
+      // An invitation may have committed while the SELECT waited for the chat lock.
+      for (const candidate of candidates.rows) {
+        const members = await client.query('SELECT user_id FROM conversation_participants WHERE conversation_id = $1', [candidate.id]);
+        if (members.rowCount === 2 && members.rows.every(row => pair.includes(row.user_id))) {
+          return { conversationId: candidate.id, created: false };
+        }
+      }
+    }
     const inserted = await client.query<{ id: string }>(
-      `INSERT INTO conversations (type, access_type, title, created_by)
-       VALUES ('closed', 'participants', $1, $2) RETURNING id`,
-      [title || `Чат с ${invitee.rows[0].display_name}`, user.id],
+      `INSERT INTO conversations (type, access_type, title, created_by, automatic_title)
+       VALUES ('closed', 'participants', $1, $2, $3) RETURNING id`,
+      [title || 'Закрытый чат', user.id, !title],
     );
     const id = inserted.rows[0].id;
     await client.query(
@@ -871,9 +901,10 @@ export async function createClosedChat(
        VALUES ($1, $2, 'owner'), ($1, $3, 'member')`,
       [id, user.id, participantId],
     );
-    return id;
+    return { conversationId: id, created: true };
   });
   const conversation = serializeConversation(await getConversation(user, conversationId));
+  if (!created) return { conversation, created };
   const snapshots = new Map<string, Promise<Record<string, unknown>>>();
   await broadcastConversation('conversation.created', conversationId, (userId) => {
     let snapshot = snapshots.get(userId);
@@ -883,7 +914,19 @@ export async function createClosedChat(
     }
     return snapshot.then((current) => ({ conversation: current }));
   });
-  return conversation;
+  return { conversation, created };
+}
+
+export async function renameClosedChat(user: AuthUser, id: string, input: unknown) {
+  const title = requiredString(input, 'title', 255);
+  const updated = await pool.query(
+    `UPDATE conversations SET title = $1, automatic_title = false
+     WHERE id = $2 AND type = 'closed' AND created_by = $3 AND archived_at IS NULL
+       AND EXISTS (SELECT 1 FROM conversation_participants WHERE conversation_id = $2 AND user_id = $3)`,
+    [title, id, user.id]);
+  if (!updated.rowCount) throw errors.access();
+  await broadcastConversation('conversation.renamed', id, { title });
+  return serializeConversation(await getConversation(user, id));
 }
 
 export async function listParticipants(user: AuthUser, conversationId: string): Promise<Record<string, unknown>[]> {
@@ -952,7 +995,9 @@ export async function addParticipant(
   await Promise.all(ids.map(async id => {
     broadcastUser('conversation.created', id, { conversation: await getConversationSnapshot(id, conversationId) });
   }));
-  await broadcastConversation('participants.updated', conversationId, { participants });
+  await broadcastConversation('participants.updated', conversationId, async id => ({
+    participants, conversation: await getConversationSnapshot(id, conversationId),
+  }));
   return { participants };
 }
 

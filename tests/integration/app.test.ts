@@ -109,9 +109,29 @@ function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean)
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql', '009_private_contract_chats.sql', '010_message_reactions.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql', '009_private_contract_chats.sql', '010_message_reactions.sql', '011_closed_chat_titles.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
+    if (name === '011_closed_chat_titles.sql') {
+      await pool.query(`INSERT INTO users (id, login, display_name, password_hash) VALUES
+        ($1, 'legacy-owner', 'Создатель', 'unused'), ($2, 'legacy-member', 'Иванов', 'unused')`,
+        [employeeId, colleagueId]);
+      await pool.query(`WITH chats AS (
+        INSERT INTO conversations (type, access_type, title, created_by) VALUES
+          ('closed', 'participants', 'Чат с Иванов', $1),
+          ('closed', 'participants', 'Чат с отделом продаж', $1) RETURNING id
+        ) INSERT INTO conversation_participants (conversation_id, user_id, member_role)
+          SELECT id, $1, 'owner' FROM chats UNION ALL SELECT id, $2::uuid, 'member' FROM chats`,
+        [employeeId, colleagueId]);
+    }
     await pool.query(migration);
+    if (name === '011_closed_chat_titles.sql') {
+      const legacy = await pool.query("SELECT title, automatic_title FROM conversations WHERE created_by = $1", [employeeId]);
+      assert.deepEqual(Object.fromEntries(legacy.rows.map(row => [row.title, row.automatic_title])), {
+        'Чат с Иванов': true, 'Чат с отделом продаж': false,
+      });
+      await pool.query('DELETE FROM conversations WHERE created_by = $1', [employeeId]);
+      await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [[employeeId, colleagueId]]);
+    }
     if (name === '003_message_editing.sql') {
       await pool.query(
         "INSERT INTO users (id, login, display_name, password_hash) VALUES ($1, 'migration-user', 'Проверка миграции', 'unused')",
@@ -491,7 +511,7 @@ test('чат договора скрыт от посторонних, а при�
 
 test('реакции в закрытом чате: доступ, замена, счётчик, снятие и удаление', async () => {
   const chat = await employeeAgent.post('/api/v1/conversations')
-    .set('X-CSRF-Token', employeeCsrf).send({ participant_id: colleagueId });
+    .set('X-CSRF-Token', employeeCsrf).send({ participant_id: colleagueId, title: 'Тест реакций' });
   const path = `/api/v1/conversations/${chat.body.conversation.id}/messages`;
   const chats = await employeeAgent.get('/api/v1/conversations');
   const listed = chats.body.conversations.find((item: { id: string }) => item.id === chat.body.conversation.id);
@@ -1172,7 +1192,7 @@ test('закрытый чат: создание по приглашению, в�
   const closedId = created.body.conversation.id as string;
   assert.equal(created.body.conversation.type, 'closed');
   assert.equal(created.body.conversation.access_type, 'participants');
-  assert.equal(created.body.conversation.title, 'Чат с Коллега');
+  assert.equal(created.body.conversation.title, 'Коллега');
   assert.equal(created.body.conversation.is_participant, true);
 
   const rows = await pool.query<{ user_id: string; member_role: string }>(
@@ -1187,6 +1207,13 @@ test('закрытый чат: создание по приглашению, в�
   const inviteeView = await colleagueAgent.get(`/api/v1/conversations/${closedId}`);
   assert.equal(inviteeView.status, 200);
   assert.equal(inviteeView.body.conversation.is_participant, true);
+  assert.equal(inviteeView.body.conversation.title, 'Сотрудник');
+  assert.equal(inviteeView.body.conversation.peer_name, 'Сотрудник');
+  assert.equal(inviteeView.body.conversation.can_rename, false);
+  const reopened = await colleagueAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', colleagueCsrf).send({ participant_id: employeeId });
+  assert.equal(reopened.status, 200);
+  assert.equal(reopened.body.conversation.id, closedId);
   const employeeList = await employeeAgent.get('/api/v1/conversations');
   assert.equal(employeeList.body.conversations.some((item: { id: string }) => item.id === closedId), true);
   const colleagueList = await colleagueAgent.get('/api/v1/conversations');
@@ -1255,6 +1282,34 @@ test('закрытый чат: создание по приглашению, в�
   const outsiderSend = await outsiderAgent.post(`/api/v1/conversations/${closedId}/messages`)
     .set('X-CSRF-Token', outsiderCsrf).send({ body: 'Посторонний', client_message_id: 'closed-outsider-1' });
   assert.equal(outsiderSend.status, 404);
+});
+
+test('личный чат создаётся один раз, группа получает персональные названия, переименовывает создатель', async () => {
+  const create = (title?: string) => employeeAgent.post('/api/v1/conversations')
+    .set('X-CSRF-Token', employeeCsrf).send({ participant_id: adminId, title });
+  const pair = await Promise.all([create(), create()]);
+  assert.deepEqual(pair.map(r => r.status).sort(), [200, 201]);
+  const id = pair[0].body.conversation.id;
+  assert.equal(pair[1].body.conversation.id, id);
+  const path = '/api/v1/conversations/' + id;
+  assert.equal((await employeeAgent.post(path + '/participants').set('X-CSRF-Token', employeeCsrf)
+    .send({ user_ids: [colleagueId, passwordUserId] })).status, 201);
+  const group = (await employeeAgent.get(path)).body.conversation;
+  assert.match(group.title, / и ещё 1$/);
+  assert.ok(!group.title.includes('Сотрудник'));
+  assert.equal(group.peer_name, null);
+  assert.equal(group.can_rename, true);
+  const next = await create();
+  assert.equal(next.status, 201);
+  assert.notEqual(next.body.conversation.id, id);
+  assert.equal((await adminAgent.patch(path + '/title').set('X-CSRF-Token', adminCsrf).send({ title: 'Другой' })).status, 403);
+  const rename = await employeeAgent.patch(path + '/title').set('X-CSRF-Token', employeeCsrf).send({ title: ' Проект ' });
+  assert.equal(rename.status, 200);
+  assert.equal((await colleagueAgent.get(path)).body.conversation.title, 'Проект');
+  const named = await create('Чат с Администратор');
+  assert.equal(named.status, 201);
+  assert.equal(named.body.conversation.automatic_title, false);
+  assert.equal((await create()).body.conversation.id, next.body.conversation.id);
 });
 
 test('WebSocket доставляет закрытый чат участникам и администратору-неучастнику', async () => {

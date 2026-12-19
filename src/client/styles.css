@@ -180,6 +180,9 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .chat-header { min-height: 76px; padding: 13px 28px; border-bottom: 1px solid var(--line); background: rgba(255,255,255,.96); display: flex; align-items: center; gap: 13px; }
 .chat-header-icon { width: 40px; height: 40px; border-radius: 50%; background: var(--green-soft); color: var(--green); display: grid; place-items: center; font-family: Georgia, serif; font-size: 19px; }
 .chat-header-copy { min-width: 0; flex: 1; }
+.chat-title-row { display: flex; align-items: center; gap: 4px; }
+.chat-title-row .icon-button { display: grid; place-items: center; width: 32px; height: 32px; flex: none; padding: 0; color: var(--muted); }
+.chat-title-row .icon-button:hover { background: var(--green-soft); color: var(--green); }
 .chat-header-copy h2 { font-size: 15px; margin: 0 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-header-copy p { color: var(--muted); font-size: 11px; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-header-actions { display: flex; align-items: center; gap: 8px; }

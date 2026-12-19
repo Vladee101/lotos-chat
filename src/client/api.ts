@@ -24,6 +24,9 @@ export interface Conversation {
   access_type: 'all_employees' | 'participants';
   is_participant?: boolean;
   participant_names?: string[];
+  peer_name?: string | null;
+  automatic_title?: boolean;
+  can_rename?: boolean;
   title: string;
   archived_at: string | null;
   last_activity_at: string;

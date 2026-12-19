@@ -14,6 +14,15 @@ import Shell from './Shell';
 
 type ReactionUpdate = { message_id: string; reactions: NonNullable<Message['reactions']>; reaction_version: number };
 
+function ChatIcon({ chat }: { chat: Conversation }) {
+  if (chat.type !== 'closed') return chat.type === 'general' ? 'Л' : 'Д';
+  if (chat.peer_name) return chat.peer_name.trim().split(/\s+/).slice(0, 2)
+    .map(word => Array.from(word)[0]).join('').toUpperCase();
+  return <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+    <circle cx="9" cy="8" r="3.5" /><path d="M2 20v-1a7 6 0 0 1 14 0v1M16 5a3.5 3.5 0 0 1 0 6.5M18 14q4 1 4 6" />
+  </svg>;
+}
+
 function messagePreview(message: Message): string {
   if (message.deleted_at) return 'Сообщение удалено';
   return message.body || (message.entity ? 'Карточка договора' : '');
@@ -86,6 +95,9 @@ export default function ChatPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [renameTitle, setRenameTitle] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState('');
+  const [renaming, setRenaming] = useState(false);
   const [chatQuery, setChatQuery] = useState('');
   const chatResults = useMemo(() => searchChats(conversations, chatQuery), [conversations, chatQuery]);
   const chatSearchRef = useRef<HTMLInputElement>(null);
@@ -191,6 +203,7 @@ export default function ChatPage() {
     setReplyTo(null);
     setCallOpen(false);
     setInviteOpen(false);
+    setRenameTitle(null);
     closeReceiptReaders();
     return () => {
       if (!selectedId) return;
@@ -520,9 +533,14 @@ export default function ChatPage() {
           }
           if (data.event === 'messages.pruned') applyMessagesPruned(data.conversation, data.message_ids);
           if (data.event === 'conversation.created') setConversations((items) => items.some((item) => item.id === data.conversation.id) ? items : [data.conversation, ...items]);
+          if (data.event === 'conversation.renamed') {
+            const update = (item: Conversation) => item.id === data.conversation_id
+              ? { ...item, title: data.title, automatic_title: false } : item;
+            setConversations(items => items.map(update));
+            setCurrent(item => item && update(item));
+          }
           if (data.event === 'participants.updated') {
-            const names = data.participants.map((person: Participant) => person.display_name);
-            setConversations(items => items.map(item => item.id === data.conversation_id ? { ...item, participant_names: names } : item));
+            setConversations(items => items.map(item => item.id === data.conversation_id ? data.conversation : item));
             if (data.conversation_id === selectedRef.current) {
               loadParticipants(data.conversation_id);
               void syncRef.current().catch(() => undefined);
@@ -685,6 +703,23 @@ export default function ChatPage() {
     setMobileList(false);
   }
 
+  async function renameChat(event: FormEvent) {
+    event.preventDefault();
+    if (!renameTitle?.trim() || renaming) return;
+    setRenaming(true);
+    try {
+      const { conversation } = await api<{ conversation: Conversation }>(`/conversations/${selectedId}/title`, {
+        method: 'PATCH', body: JSON.stringify({ title: renameTitle.trim() }),
+      });
+      setConversations(items => items.map(item => item.id === conversation.id ? conversation : item));
+      if (selectedRef.current !== conversation.id) return;
+      setCurrent(conversation);
+      setRenameTitle(null);
+    } catch (reason) {
+      setRenameError(reason instanceof Error ? reason.message : 'Не удалось изменить название');
+    } finally { setRenaming(false); }
+  }
+
   async function createClosedChat(employee: User, chatTitle: string) {
     setPickerBusyId(employee.id);
     setError('');
@@ -693,10 +728,11 @@ export default function ChatPage() {
         method: 'POST',
         body: JSON.stringify({ participant_id: employee.id, title: chatTitle || undefined }),
       });
-      setConversations((items) => items.some((item) => item.id === result.conversation.id) ? items : [result.conversation, ...items]);
+      setConversations(items => items.some(item => item.id === result.conversation.id)
+        ? items.map(item => item.id === result.conversation.id ? result.conversation : item) : [result.conversation, ...items]);
       setPickerOpen(false);
-      navigate(`/chats/${result.conversation.id}`);
-      setMobileList(false);
+      setMessageTarget(null);
+      openResult(result.conversation.id);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Не удалось создать закрытый чат');
     } finally { setPickerBusyId(null); }
@@ -837,7 +873,7 @@ export default function ChatPage() {
           {conversations.length === 0 && <div className="sidebar-skeleton"><span /><span /><span /></div>}
           {!!conversations.length && !chatResults.length && <div className="empty-state compact" role="status"><strong>Чаты не найдены</strong><p>Проверьте название, имя участника, клиента или номер договора.</p></div>}
           {chatResults.map(({ conversation, hint }) => <div key={conversation.id} className="conversation-row"><button className={`conversation-item ${conversation.id === selectedId ? 'active' : ''} ${conversation.unread_count > 0 ? 'unread' : ''}`} onClick={() => { setMessageTarget(null); openResult(conversation.id); }}>
-            <span className={`conversation-icon ${conversation.type}`}>{conversation.type === 'general' ? 'Л' : conversation.type === 'closed' ? 'З' : 'Д'}</span>
+            <span className={`conversation-icon ${conversation.type}`}><ChatIcon chat={conversation} /></span>
             <span className="conversation-copy"><span className="conversation-title"><strong>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? formatTime(conversation.last_message.created_at) : ''}</time>{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{hint || (conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет')}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
           </button>
           {conversation.has_unread_mention && conversation.first_unread_mention_id && <button
@@ -855,8 +891,16 @@ export default function ChatPage() {
         {!connected && <div className="connection-banner"><span className="loader" />Восстанавливаем соединение… История сохранена.</div>}
         <header className="chat-header">
           <button className="button button-secondary mobile-chats" onClick={() => setMobileList(true)}>Чаты</button>
-          <div className="chat-header-icon">{displayCurrent?.type === 'contract' ? 'Д' : displayCurrent?.type === 'closed' ? 'З' : 'Л'}</div>
-          <div className="chat-header-copy"><h2>{displayCurrent?.title ?? 'Загрузка чата…'}</h2><p title={subtitle}>{displayCurrent && subtitle}</p></div>
+          <div className="chat-header-icon">{displayCurrent && <ChatIcon chat={displayCurrent} />}</div>
+          <div className="chat-header-copy">
+            <div className="chat-title-row"><h2 title={displayCurrent?.title}>{displayCurrent?.title ?? 'Загрузка чата…'}</h2>
+              {displayCurrent?.can_rename && canSend && <button className="icon-button" aria-label="Переименовать чат" title="Переименовать чат"
+                onClick={() => { setRenameError(''); setRenameTitle(displayCurrent.automatic_title ? '' : displayCurrent.title); }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M4 16 16 4l4 4L8 20l-5 1zM13 7l4 4" /></svg>
+              </button>}
+            </div>
+            <p title={subtitle}>{displayCurrent && subtitle}</p>
+          </div>
           <div className="chat-header-actions">
             {displayCurrent && <button className="button button-secondary" onClick={() => setMessageSearchOpen(true)}>Поиск</button>}
             {displayCurrent?.access_type === 'participants' && displayCurrent.is_participant && !displayCurrent.archived_at && <button className="button button-secondary" onClick={() => setInviteOpen(true)}>Пригласить</button>}
@@ -976,7 +1020,18 @@ export default function ChatPage() {
     </Modal>}
     {messageSearchOpen && displayCurrent && <MessageSearch conversationId={displayCurrent.id} conversationTitle={displayCurrent.title} onClose={() => setMessageSearchOpen(false)} onSelect={openMessageResult} />}
     {contractSearchOpen && <ContractSearch allowCard={displayCurrent?.type === 'general'} onClose={() => setContractSearchOpen(false)} onOpenChat={openChat} onSendCard={async (contract) => { await sendMessage('', { external_id: contract.id }); }} />}
-    {pickerOpen && <EmployeePicker title="Новый закрытый чат" actionLabel="Создать чат" busyLabel="Создаём…" allowTitle busy={pickerBusyId} excludeUserIds={user ? [user.id] : []} onClose={() => setPickerOpen(false)} onPick={createClosedChat} />}
+    {renameTitle !== null && <Modal title="Переименовать чат" onClose={() => setRenameTitle(null)}>
+      <form className="modal-body" onSubmit={renameChat}>
+        <label>Название чата<input autoFocus maxLength={255} value={renameTitle} placeholder="Например, Отдел продаж" onChange={event => setRenameTitle(event.target.value)} /></label>
+        <p className="field-hint">Новое название увидят все участники.</p>
+        {renameError && <p className="alert alert-error">{renameError}</p>}
+        <div className="modal-actions">
+          <button type="button" className="button button-secondary" onClick={() => setRenameTitle(null)}>Отмена</button>
+          <button className="button button-primary" disabled={renaming || !renameTitle.trim()}>{renaming ? 'Сохраняем…' : 'Сохранить'}</button>
+        </div>
+      </form>
+    </Modal>}
+    {pickerOpen && <EmployeePicker title="Новый закрытый чат" actionLabel="Открыть" busyLabel="Открываем…" allowTitle hint="Без названия откроется личная переписка с сотрудником. Укажите название, чтобы создать отдельный чат." busy={pickerBusyId} excludeUserIds={user ? [user.id] : []} onClose={() => setPickerOpen(false)} onPick={createClosedChat} />}
     {callOpen && <EmployeePicker title="Позвать в обсуждение" actionLabel="Позвать" busyLabel="Добавляем…" availableEmployees={availableMentionEmployees} hint="Выберите сотрудника, допишите сообщение и отправьте его в чат." busy={pickerBusyId} excludeUserIds={[...(user ? [user.id] : []), ...composerMentions.map((mention) => mention.user_id)]} onClose={() => setCallOpen(false)} onPick={callEmployee} />}
     {inviteOpen && <EmployeePicker title="Пригласить в чат" actionLabel="Пригласить" busyLabel="Приглашаем…" hint="Отметьте одного или нескольких сотрудников. Выбор сохраняется при поиске." busy={pickerBusyId} excludeUserIds={participants.map((item) => item.user_id)} onClose={() => setInviteOpen(false)} onPickMany={inviteEmployees} />}
   </Shell>;

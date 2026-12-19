@@ -3,6 +3,7 @@ import { requireAuth, requireCsrf } from '../auth.js';
 import {
   addParticipant,
   createClosedChat,
+  renameClosedChat,
   createMessage,
   deleteMessage,
   editMessage,
@@ -32,11 +33,16 @@ conversationsRouter.get('/', asyncRoute(async (req, res) => {
 }));
 
 conversationsRouter.post('/', asyncRoute(async (req, res) => {
-  const conversation = await createClosedChat(req.user!, {
+  const { conversation, created } = await createClosedChat(req.user!, {
     participantId: req.body?.participant_id,
     title: req.body?.title,
   });
-  res.status(201).json({ conversation });
+  res.status(created ? 201 : 200).json({ conversation });
+}));
+
+conversationsRouter.patch('/:id/title', asyncRoute(async (req, res) => {
+  const conversation = await renameClosedChat(req.user!, uuid(req.params.id, 'conversation_id'), req.body?.title);
+  res.json({ conversation });
 }));
 
 conversationsRouter.get('/general', asyncRoute(async (req, res) => {

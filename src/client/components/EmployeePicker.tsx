@@ -55,7 +55,7 @@ export default function EmployeePicker({ title, actionLabel, busyLabel, allowTit
 
   return <Modal title={title} onClose={onClose} wide>
     <div className="modal-body employee-picker">
-      {allowTitle && <label>Название чата<input value={chatTitle} onChange={(event) => setChatTitle(event.target.value)} maxLength={255} placeholder="Оставьте пустым — «Чат с …»" aria-label="Название закрытого чата" /></label>}
+      {allowTitle && <label>Название чата<input value={chatTitle} onChange={(event) => setChatTitle(event.target.value)} maxLength={255} placeholder="Необязательно" aria-label="Название закрытого чата" /></label>}
       <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Имя или логин сотрудника" aria-label="Поиск сотрудника" />
       <p className="field-hint">{hint}</p>
       {error && <div className="alert alert-error">{error}<button className="text-button" onClick={() => setError('')}>×</button></div>}
