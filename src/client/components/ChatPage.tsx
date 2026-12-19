@@ -624,8 +624,7 @@ export default function ChatPage() {
     const draftRevision = body === composerValueRef.current ? draftRevisionRef.current : null;
     const targetAtStart = messageTargetRef.current?.conversationId === conversationId ? messageTargetRef.current : null;
     const pending = pendingRef.current;
-    const supportsDiscussion = currentRef.current?.type === 'general' || currentRef.current?.type === 'contract';
-    const replyToId = supportsDiscussion ? replyTo?.id : undefined;
+    const replyToId = replyTo?.conversation_id === conversationId ? replyTo.id : undefined;
     const mentionUserIds = composerMentions.map((mention) => mention.user_id);
     const sameEntity = JSON.stringify(pending?.entity) === JSON.stringify(entity);
     const sameMentions = JSON.stringify(pending?.mentionUserIds) === JSON.stringify(mentionUserIds);
@@ -888,7 +887,6 @@ export default function ChatPage() {
   const displayCurrent = current ?? activeConversation ?? null;
   const canSend = Boolean(displayCurrent) && !displayCurrent?.archived_at
     && (displayCurrent?.access_type !== 'participants' || displayCurrent?.is_participant);
-  const supportsDiscussion = displayCurrent?.type === 'general' || displayCurrent?.type === 'contract';
   const participantEmployees = useMemo(() => participants.filter((item) => item.is_active).map((item) => ({
     id: item.user_id,
     login: item.login,
@@ -1021,7 +1019,7 @@ export default function ChatPage() {
                   </div>}
                   {showActions && <div className="message-actions">
                     {canSend && <EmojiPicker reaction disabled={reacting} insert={emoji => { void reactTo(message, emoji); return true; }} />}
-                    {supportsDiscussion && canSend && <button className="text-button" onClick={() => startReply(message)}>Ответить</button>}
+                    {canSend && <button className="text-button" onClick={() => startReply(message)}>Ответить</button>}
                     {canViewReceipts && <button className="text-button" onClick={() => openReceiptReaders(message)}>Кто прочитал</button>}
                     {own && canSend && <button className="text-button" onClick={() => startEditing(message)}>Изменить</button>}
                     {own && canSend && <button className="text-button danger" onClick={() => setDeleteTarget(message)}>Удалить</button>}
@@ -1035,7 +1033,7 @@ export default function ChatPage() {
         </div>
 
         <footer className="composer-wrap">
-          {replyTo && supportsDiscussion && canSend && <div className="reply-composer">
+          {replyTo && replyTo.conversation_id === selectedId && canSend && <div className="reply-composer">
             <div><strong>Ответ: {replyTo.author.display_name}</strong><span>{messagePreview(replyTo)}</span></div>
             <button type="button" className="icon-button" onClick={() => setReplyTo(null)} aria-label="Отменить ответ">×</button>
           </div>}

@@ -605,7 +605,6 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
     if (access.archivedAt) throw new Error('ARCHIVED');
     if (!canSendMessage(user, access, participant)) throw errors.access();
     if (contract && conversation.type !== 'general') throw errors.validation('Карточку договора можно отправить только в общий чат');
-    if (replyToId && conversation.type === 'closed') throw errors.validation('Ответы доступны только в общем чате и чатах договоров');
     if (replyToId) {
       const target = await client.query(
         'SELECT id FROM messages WHERE id = $1 AND conversation_id = $2',

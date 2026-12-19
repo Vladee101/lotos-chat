@@ -585,7 +585,7 @@ test('автор редактирует только своё сообщение
   assert.equal(history.body.messages.find((item: { id: string }) => item.id === messageId).body, 'Изменено\nстрока');
 });
 
-test('ответы и упоминания работают в общем чате и чатах договоров и синхронизируются с оригиналом', async () => {
+test('ответы и упоминания работают во всех чатах и синхронизируются с оригиналом', async () => {
   const original = await employeeAgent.post(`/api/v1/conversations/${generalId}/messages`)
     .set('X-CSRF-Token', employeeCsrf)
     .send({ body: 'Исходное сообщение для ответа', client_message_id: 'reply-original-1' });
@@ -660,10 +660,19 @@ test('ответы и упоминания работают в общем чат
   const closedOriginal = await employeeAgent.post(`/api/v1/conversations/${closedChat.body.conversation.id}/messages`)
     .set('X-CSRF-Token', employeeCsrf)
     .send({ body: 'Сообщение закрытого чата', client_message_id: 'reply-closed-original-1' });
-  const closedReply = await employeeAgent.post(`/api/v1/conversations/${closedChat.body.conversation.id}/messages`)
-    .set('X-CSRF-Token', employeeCsrf)
+  const closedReply = await adminAgent.post(`/api/v1/conversations/${closedChat.body.conversation.id}/messages`)
+    .set('X-CSRF-Token', adminCsrf)
     .send({ body: 'Ответ в закрытом чате', client_message_id: 'reply-closed-1', reply_to_message_id: closedOriginal.body.message.id });
-  assert.equal(closedReply.status, 422);
+  assert.equal(closedReply.status, 201);
+  assert.equal(closedReply.body.message.reply_to.id, closedOriginal.body.message.id);
+  assert.equal(closedReply.body.message.reply_to.author.id, employeeId);
+  const closedMessages = `/api/v1/conversations/${closedChat.body.conversation.id}/messages`;
+  const history = await employeeAgent.get(closedMessages);
+  const saved = history.body.messages.find((item: { id: string }) => item.id === closedReply.body.message.id);
+  assert.equal(saved.reply_to.body, closedOriginal.body.message.body);
+  const closedCrossChat = await employeeAgent.post(closedMessages).set('X-CSRF-Token', employeeCsrf)
+    .send({ body: 'Чужая цитата', client_message_id: 'reply-closed-cross', reply_to_message_id: original.body.message.id });
+  assert.equal(closedCrossChat.status, 422);
   const closedMention = await employeeAgent.post(`/api/v1/conversations/${closedChat.body.conversation.id}/messages`)
     .set('X-CSRF-Token', employeeCsrf)
     .send({ body: '@Сотрудник', client_message_id: 'mention-closed-1', mention_user_ids: [employeeId] });
