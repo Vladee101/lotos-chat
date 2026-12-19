@@ -6,6 +6,7 @@ import { playMessageNotification } from '../notificationSound';
 import { applyReadMarker, clearUnchangedDraft, mergeMessages, rememberMessageId, searchChats, type ComposerDraft } from './chatState';
 import ContractSearch from './ContractSearch';
 import EmployeePicker from './EmployeePicker';
+import ChatMembers from './ChatMembers';
 import EmojiPicker from './EmojiPicker';
 import MentionTextarea from './MentionTextarea';
 import MessageSearch from './MessageSearch';
@@ -93,6 +94,8 @@ interface HistoryResponse {
 export default function ChatPage() {
   const params = useParams();
   const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  useEffect(() => { navigateRef.current = navigate; }, [navigate]);
   const { user } = useAuth();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [renameTitle, setRenameTitle] = useState<string | null>(null);
@@ -160,6 +163,7 @@ export default function ChatPage() {
   const [callOpen, setCallOpen] = useState(false);
   const [pickerBusyId, setPickerBusyId] = useState<string | null>(null);
   const [participants, setParticipants] = useState<Participant[]>([]);
+  const [membersOpen, setMembersOpen] = useState(false);
   const [receiptTarget, setReceiptTarget] = useState<Message | null>(null);
   const [receiptReaders, setReceiptReaders] = useState<MessageReaders | null>(null);
   const [receiptLoading, setReceiptLoading] = useState(false);
@@ -203,6 +207,7 @@ export default function ChatPage() {
     setReplyTo(null);
     setCallOpen(false);
     setInviteOpen(false);
+    setMembersOpen(false);
     setRenameTitle(null);
     closeReceiptReaders();
     return () => {
@@ -395,11 +400,35 @@ export default function ChatPage() {
     return () => { cancelled = true; };
   }, [params.conversationId]);
 
-  useEffect(() => {
-    api<{ conversations: Conversation[] }>('/conversations')
-      .then((result) => setConversations(result.conversations.map((item) => readMessagesRef.current.get(item.id) === item.last_message?.id ? { ...item, unread_count: 0, has_unread_mention: false } : item)))
-      .catch((reason) => setError(reason.message));
+  const forgetChat = useCallback((id: string) => {
+    setConversations(items => items.filter(item => item.id !== id));
+    readMessagesRef.current.delete(id);
+    draftsRef.current.delete(id);
+    if (selectedRef.current !== id) return;
+    selectedRef.current = '';
+    historyVersionRef.current++;
+    composerValueRef.current = '';
+    composerMentionsRef.current = [];
+    setSelectedId('');
+    setMessages([]);
+    setCurrent(null);
+    setParticipants([]);
+    setMessageTarget(null);
+    setMessageSearchOpen(false);
+    setEditingId(null);
+    setDeleteTarget(null);
+    navigateRef.current('/', { replace: true });
   }, []);
+
+  const refreshList = useCallback(async () => {
+    const result = await api<{ conversations: Conversation[] }>('/conversations');
+    setConversations(result.conversations.map(item => readMessagesRef.current.get(item.id) === item.last_message?.id
+      ? { ...item, unread_count: 0, has_unread_mention: false } : item));
+    const id = selectedRef.current;
+    if (id && currentRef.current?.id === id && !result.conversations.some(item => item.id === id)) forgetChat(id);
+  }, [forgetChat]);
+
+  useEffect(() => { void refreshList().catch(reason => setError(reason.message)); }, [refreshList]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -519,6 +548,10 @@ export default function ChatPage() {
       socket = new WebSocket(`${protocol}//${window.location.host}/api/v1/realtime`);
       socket.onopen = () => {
         setConnected(true);
+        if (delay > 1000) {
+          void refreshList().catch(reason => setError(reason.message));
+          if (currentRef.current?.type === 'closed') loadParticipants(currentRef.current.id);
+        }
         delay = 1000;
         void syncRef.current().catch(() => undefined);
       };
@@ -542,23 +575,27 @@ export default function ChatPage() {
           if (data.event === 'participants.updated') {
             setConversations(items => items.map(item => item.id === data.conversation_id ? data.conversation : item));
             if (data.conversation_id === selectedRef.current) {
-              loadParticipants(data.conversation_id);
+              setParticipants(data.participants);
+              setCurrent(data.conversation);
               void syncRef.current().catch(() => undefined);
+              if (!data.conversation.is_participant) {
+                setMembersOpen(false);
+                setInviteOpen(false);
+                setCallOpen(false);
+                setRenameTitle(null);
+                setEditingId(null);
+                setDeleteTarget(null);
+              }
             }
           }
-          if (data.event === 'conversation.deleted') {
-            setConversations((items) => items.filter((item) => item.id !== data.conversation_id));
-            readMessagesRef.current.delete(data.conversation_id);
-            if (selectedRef.current === data.conversation_id) {
-              setEditingId(null);
-              setDeleteTarget(null);
-              navigate('/', { replace: true });
-            }
-          }
+          if (data.event === 'conversation.deleted' || data.event === 'conversation.left') forgetChat(data.conversation_id);
           if (data.event === 'conversation.archived') {
             setConversations((items) => items.map((item) => item.id === data.conversation_id ? { ...item, archived_at: data.archived_at } : item));
             if (currentRef.current?.id === data.conversation_id) {
               setCurrent((value) => value ? { ...value, archived_at: data.archived_at } : value);
+              setMembersOpen(false);
+              setInviteOpen(false);
+              setRenameTitle(null);
               setEditingId(null);
               setDeleteTarget(null);
             }
@@ -579,7 +616,7 @@ export default function ChatPage() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [receiveMessage, applyReadEvent, applyReactions, applyMessageMutation, applyMessagesPruned, loadParticipants, navigate]);
+  }, [receiveMessage, applyReadEvent, applyReactions, applyMessageMutation, applyMessagesPruned, loadParticipants, forgetChat, refreshList]);
 
   async function sendMessage(body: string, entity?: { external_id: string }): Promise<void> {
     const normalized = body.trim();
@@ -734,6 +771,27 @@ export default function ChatPage() {
       setMessageTarget(null);
       openResult(result.conversation.id);
     } finally { setPickerBusyId(null); }
+  }
+
+  async function removeMember(id: string, successor?: string) {
+    const result = await api<{ participants?: Participant[]; conversation?: Conversation }>(
+      `/conversations/${selectedId}/participants/${id}`, {
+        method: 'DELETE', body: JSON.stringify({ successor_id: successor }),
+      });
+    if (id === user?.id) {
+      if (user.role !== 'admin') forgetChat(selectedId);
+      else {
+        void refreshList().catch(reason => setError(reason.message));
+        if (selectedRef.current === selectedId) navigate('/', { replace: true });
+      }
+    } else if (result.conversation && result.participants) {
+      const chat = result.conversation;
+      setConversations(items => items.map(item => item.id === chat.id ? chat : item));
+      if (selectedRef.current === chat.id) {
+        setCurrent(chat);
+        setParticipants(result.participants);
+      }
+    }
   }
 
   async function inviteEmployees(ids: string[]) {
@@ -900,6 +958,7 @@ export default function ChatPage() {
             <p title={subtitle}>{displayCurrent && subtitle}</p>
           </div>
           <div className="chat-header-actions">
+            {displayCurrent?.type === 'closed' && canSend && <button className="button button-secondary" onClick={() => { loadParticipants(selectedId); setMembersOpen(true); }}>Участники</button>}
             {displayCurrent && <button className="button button-secondary" onClick={() => setMessageSearchOpen(true)}>Поиск</button>}
             {displayCurrent?.access_type === 'participants' && displayCurrent.is_participant && !displayCurrent.archived_at && <button className="button button-secondary" onClick={() => setInviteOpen(true)}>Пригласить</button>}
             {canSend && <button className="button button-secondary" onClick={() => setCallOpen(true)}>Позвать</button>}
@@ -1018,6 +1077,7 @@ export default function ChatPage() {
     </Modal>}
     {messageSearchOpen && displayCurrent && <MessageSearch conversationId={displayCurrent.id} conversationTitle={displayCurrent.title} onClose={() => setMessageSearchOpen(false)} onSelect={openMessageResult} />}
     {contractSearchOpen && <ContractSearch allowCard={displayCurrent?.type === 'general'} onClose={() => setContractSearchOpen(false)} onOpenChat={openChat} onSendCard={async (contract) => { await sendMessage('', { external_id: contract.id }); }} />}
+    {membersOpen && user && displayCurrent?.type === 'closed' && canSend && <ChatMembers members={participants} userId={user.id} onClose={() => setMembersOpen(false)} onRemove={removeMember} />}
     {renameTitle !== null && <Modal title="Переименовать чат" onClose={() => setRenameTitle(null)}>
       <form className="modal-body" onSubmit={renameChat}>
         <label>Название чата<input autoFocus maxLength={255} value={renameTitle} placeholder="Например, Отдел продаж" onChange={event => setRenameTitle(event.target.value)} /></label>

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requireAuth, requireCsrf } from '../auth.js';
 import {
   addParticipant,
+  removeParticipant,
   createClosedChat,
   renameClosedChat,
   createMessage,
@@ -57,6 +58,11 @@ conversationsRouter.get('/:id', asyncRoute(async (req, res) => {
 conversationsRouter.get('/:id/participants', asyncRoute(async (req, res) => {
   const id = uuid(req.params.id, 'conversation_id');
   res.json({ participants: await listParticipants(req.user!, id) });
+}));
+
+conversationsRouter.delete('/:id/participants/:userId', asyncRoute(async (req, res) => {
+  res.json(await removeParticipant(req.user!, uuid(req.params.id, 'conversation_id'),
+    uuid(req.params.userId, 'user_id').toLowerCase(), req.body?.successor_id));
 }));
 
 conversationsRouter.post('/:id/participants', asyncRoute(async (req, res) => {

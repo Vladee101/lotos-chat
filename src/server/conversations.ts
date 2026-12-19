@@ -46,7 +46,7 @@ export function serializeConversation(row: Record<string, unknown>): Record<stri
     participant_names: members.map(member => member.name),
     ...(row.type === 'closed' ? {
       automatic_title: automatic,
-      can_rename: Boolean(row.is_creator && row.is_participant && !row.archived_at),
+      can_rename: Boolean(row.is_owner && row.is_participant && !row.archived_at),
       peer_name: members.length === 2 && peers.length === 1 ? peers[0] : null,
     } : {}),
     title: automatic ? personalTitle || 'Закрытый чат' : row.title,
@@ -170,7 +170,8 @@ function conversationFrom(userParameter: string): string {
 
 function conversationColumns(userParameter: string): string {
   return `c.*, cc.source, cc.external_contract_id, cc.contract_number, cc.client_name_snapshot,
-    c.created_by = ${userParameter} AS is_creator,
+    EXISTS(SELECT 1 FROM conversation_participants owner
+           WHERE owner.conversation_id = c.id AND owner.user_id = ${userParameter} AND owner.member_role = 'owner') AS is_owner,
     ARRAY(SELECT json_build_object('name', p.display_name, 'self', cp.user_id = ${userParameter})
           FROM conversation_participants cp JOIN users p ON p.id = cp.user_id
           WHERE cp.conversation_id = c.id AND c.access_type = 'participants'
@@ -582,6 +583,7 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
   );
   if (existing.rows[0]) {
     if (existing.rows[0].conversation_id !== conversationId) throw errors.conflict('client_message_id уже использован');
+    await getConversation(user, conversationId);
     return getMessageById(pool, existing.rows[0].id, user);
   }
 
@@ -877,7 +879,7 @@ export async function createClosedChat(
         `SELECT c.id FROM conversations c
          JOIN conversation_participants a ON a.conversation_id = c.id AND a.user_id = $1
          JOIN conversation_participants b ON b.conversation_id = c.id AND b.user_id = $2
-         WHERE c.type = 'closed' AND c.automatic_title AND c.archived_at IS NULL
+         WHERE c.type = 'closed' AND c.automatic_title AND NOT c.membership_reduced AND c.archived_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM conversation_participants x
                            WHERE x.conversation_id = c.id AND x.user_id NOT IN ($1, $2))
          ORDER BY c.last_activity_at DESC, c.id FOR UPDATE OF c`, pair);
@@ -921,8 +923,8 @@ export async function renameClosedChat(user: AuthUser, id: string, input: unknow
   const title = requiredString(input, 'title', 255);
   const updated = await pool.query(
     `UPDATE conversations SET title = $1, automatic_title = false
-     WHERE id = $2 AND type = 'closed' AND created_by = $3 AND archived_at IS NULL
-       AND EXISTS (SELECT 1 FROM conversation_participants WHERE conversation_id = $2 AND user_id = $3)`,
+     WHERE id = $2 AND type = 'closed' AND archived_at IS NULL
+       AND EXISTS (SELECT 1 FROM conversation_participants WHERE conversation_id = $2 AND user_id = $3 AND member_role = 'owner')`,
     [title, id, user.id]);
   if (!updated.rowCount) throw errors.access();
   await broadcastConversation('conversation.renamed', id, { title });
@@ -931,6 +933,10 @@ export async function renameClosedChat(user: AuthUser, id: string, input: unknow
 
 export async function listParticipants(user: AuthUser, conversationId: string): Promise<Record<string, unknown>[]> {
   await getConversation(user, conversationId);
+  return participantRows(conversationId);
+}
+
+async function participantRows(conversationId: string) {
   const result = await pool.query(
     `SELECT cp.user_id, cp.member_role, cp.created_at, u.display_name, u.login, u.role, u.is_active
      FROM conversation_participants cp JOIN users u ON u.id = cp.user_id
@@ -947,6 +953,40 @@ export async function listParticipants(user: AuthUser, conversationId: string): 
     member_role: row.member_role,
     created_at: iso(row.created_at),
   }));
+}
+
+export async function removeParticipant(user: AuthUser, id: string, targetId: string, successor: unknown) {
+  const self = user.id === targetId;
+  const removedAdmin = await withTransaction(async client => {
+    const { rows: [chat] } = await client.query('SELECT * FROM conversations WHERE id = $1 FOR UPDATE', [id]);
+    if (!chat) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
+    if (chat.type !== 'closed') throw errors.access();
+    const { rows } = await client.query<{ user_id: string; member_role: string; is_active: boolean; role: string }>(
+      `SELECT cp.user_id, cp.member_role, u.is_active, u.role FROM conversation_participants cp
+       JOIN users u ON u.id = cp.user_id WHERE cp.conversation_id = $1 ORDER BY u.id FOR SHARE OF u`, [id]);
+    const actor = rows.find(row => row.user_id === user.id);
+    if (!actor || (!self && actor.member_role !== 'owner')) throw errors.access();
+    if (chat.archived_at) throw errors.conflict('Чат в архиве');
+    const target = rows.find(row => row.user_id === targetId);
+    if (!target) throw errors.conflict('Сотрудник уже не состоит в чате');
+    const remaining = rows.filter(row => row.user_id !== targetId && row.is_active);
+    if (target.member_role === 'owner' && remaining.length) {
+      if (!self) throw errors.access();
+      const next = uuid(successor, 'successor_id').toLowerCase();
+      if (!remaining.some(row => row.user_id === next)) throw errors.validation('Выберите нового владельца из активных участников');
+      await client.query("UPDATE conversation_participants SET member_role = 'owner' WHERE conversation_id = $1 AND user_id = $2", [id, next]);
+    }
+    await client.query('DELETE FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2', [id, targetId]);
+    await client.query(`UPDATE conversations SET membership_reduced = true,
+      archived_at = CASE WHEN $2 THEN now() ELSE archived_at END WHERE id = $1`, [id, !remaining.length]);
+    return target.role === 'admin';
+  });
+  if (!removedAdmin) broadcastUser('conversation.left', targetId, { conversation_id: id });
+  const participants = await participantRows(id);
+  await broadcastConversation('participants.updated', id, async viewer => ({
+    participants, conversation: await getConversationSnapshot(viewer, id),
+  }));
+  return self ? { left: true } : { participants, conversation: await getConversationSnapshot(user.id, id) };
 }
 
 export async function addParticipant(

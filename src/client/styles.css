@@ -185,7 +185,7 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .chat-title-row .icon-button:hover { background: var(--green-soft); color: var(--green); }
 .chat-header-copy h2 { font-size: 15px; margin: 0 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-header-copy p { color: var(--muted); font-size: 11px; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-header-actions { display: flex; align-items: center; gap: 8px; }
+.chat-header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .connection-banner { background: #fff0d9; color: #795421; padding: 8px 20px; font-size: 12px; display: flex; align-items: center; justify-content: center; gap: 9px; }
 .connection-banner .loader { width: 13px; height: 13px; border-top-color: #9d6d2c; }
 .chat-error { padding: 9px 25px; background: #faece9; color: #913c34; display: flex; justify-content: space-between; font-size: 12px; }
@@ -293,6 +293,10 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .modal-header h2 { font-family: Georgia, serif; font-size: 23px; font-weight: 400; margin: 0; }
 .modal-body { padding: 22px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 9px; }
+.member-confirm { margin-top: 18px; }
+@media (max-width: 420px) {
+  .chat-header .chat-header-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .form-stack { display: grid; gap: 17px; }
 .search-form { display: grid; grid-template-columns: 1fr auto; gap: 10px; }
 .field-hint { color: var(--muted); font-size: 11px; line-height: 1.5; margin: 9px 0 17px; }
@@ -376,6 +380,7 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 /* Employee catalog */
 .employee-picker > label { margin-bottom: 14px; }
 .employee-list { max-height: 340px; overflow-y: auto; margin-top: 4px; }
+.employee-item > .text-button.danger { min-height: 36px; }
 .employee-item { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); padding: 13px 2px; }
 .employee-item:first-child { border-top: 0; }
 .employee-item input[type="checkbox"] { width: 21px; height: 21px; accent-color: var(--green); cursor: pointer; flex-shrink: 0; }

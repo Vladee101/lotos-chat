@@ -109,7 +109,7 @@ function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean)
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql', '009_private_contract_chats.sql', '010_message_reactions.sql', '011_closed_chat_titles.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql', '009_private_contract_chats.sql', '010_message_reactions.sql', '011_closed_chat_titles.sql', '012_closed_chat_membership.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
     if (name === '011_closed_chat_titles.sql') {
       await pool.query(`INSERT INTO users (id, login, display_name, password_hash) VALUES
@@ -1329,6 +1329,39 @@ test('создание группы не меняет личную перепи�
   const named = await create([adminId, colleagueId], 'Отдел');
   assert.equal(named.body.conversation.title, 'Отдел');
   assert.equal((await create([colleagueId])).body.conversation.id, personal.body.conversation.id);
+});
+
+test('владелец исключает участника, передаёт права при выходе, последний выход архивирует чат', async () => {
+  const chat = await employeeAgent.post('/api/v1/conversations').set('X-CSRF-Token', employeeCsrf)
+    .send({ participant_ids: [colleagueId, adminId] });
+  const id = chat.body.conversation.id;
+  const path = '/api/v1/conversations/' + id;
+  const members = path + '/participants/';
+  const socket = await openRealtime('lotos_session=' + encodeURIComponent((await createSession(colleagueId)).token));
+  try {
+    assert.equal((await colleagueAgent.delete(members + employeeId).set('X-CSRF-Token', colleagueCsrf)).status, 403);
+    assert.equal((await adminAgent.delete(members + colleagueId).set('X-CSRF-Token', adminCsrf)).status, 403);
+    const left = waitForRealtime<{event: string; conversation_id: string}>(socket,
+      payload => payload.event === 'conversation.left' && payload.conversation_id === id);
+    assert.equal((await employeeAgent.delete(members + colleagueId).set('X-CSRF-Token', employeeCsrf)).status, 200);
+    await left;
+    assert.equal((await colleagueAgent.get(path + '/messages')).status, 404);
+    assert.equal((await colleagueAgent.post(path + '/messages').set('X-CSRF-Token', colleagueCsrf)
+      .send({ body: 'Тест', client_message_id: 'left-message-01' })).status, 404);
+    const personal = await employeeAgent.post('/api/v1/conversations').set('X-CSRF-Token', employeeCsrf).send({ participant_id: adminId });
+    assert.notEqual(personal.body.conversation.id, id);
+    assert.equal((await employeeAgent.post(path + '/participants').set('X-CSRF-Token', employeeCsrf).send({ user_id: colleagueId })).status, 201);
+    assert.equal((await colleagueAgent.delete(members + colleagueId).set('X-CSRF-Token', colleagueCsrf)).status, 200);
+    assert.equal((await employeeAgent.delete(members + employeeId).set('X-CSRF-Token', employeeCsrf)).status, 422);
+    assert.equal((await employeeAgent.delete(members + employeeId).set('X-CSRF-Token', employeeCsrf).send({ successor_id: adminId })).status, 200);
+    assert.equal((await adminAgent.patch(path + '/title').set('X-CSRF-Token', adminCsrf).send({ title: 'После передачи' })).status, 200);
+    assert.equal((await adminAgent.delete(members + adminId).set('X-CSRF-Token', adminCsrf)).status, 200);
+    const archived = (await adminAgent.get(path)).body.conversation;
+    assert.ok(archived.archived_at);
+    assert.equal(archived.is_participant, false);
+    assert.equal((await employeeAgent.delete('/api/v1/conversations/' + generalId + '/participants/' + employeeId)
+      .set('X-CSRF-Token', employeeCsrf)).status, 403);
+  } finally { socket.close(); }
 });
 
 test('WebSocket доставляет закрытый чат участникам и администратору-неучастнику', async () => {
