@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { api, type MessageMention, type User } from '../api';
+import { flushSync } from 'react-dom';
+import EmojiPicker from './EmojiPicker';
 
 interface MentionTextareaProps {
   value: string;
@@ -121,6 +123,21 @@ export default function MentionTextarea({
     if (!event.defaultPrevented) onKeyDown?.(event);
   }
 
+  function insertEmoji(emoji: string) {
+    const field = textareaRef.current;
+    if (!field) return false;
+    const { selectionStart: start, selectionEnd: end } = field;
+    const next = value.slice(0, start) + emoji + value.slice(end);
+    if (next.length > field.maxLength) return false;
+    const position = start + emoji.length;
+    flushSync(() => {
+      update(next, position);
+      setOpen(false);
+    });
+    field.setSelectionRange(position, position);
+    return true;
+  }
+
   return <div className="mention-input">
     <textarea
       ref={textareaRef}
@@ -138,6 +155,7 @@ export default function MentionTextarea({
       onKeyDown={handleKeyDown}
       onBlur={() => setOpen(false)}
     />
+    <EmojiPicker disabled={disabled} insert={insertEmoji} onInserted={() => textareaRef.current?.focus({ preventScroll: true })} />
     {open && <div className="mention-suggestions" id="mention-suggestions" role="listbox" aria-label="Сотрудники">
       {loading && <div className="mention-status">Загружаем сотрудников…</div>}
       {!loading && error && <div className="mention-status">{error}</div>}

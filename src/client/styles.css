@@ -218,6 +218,21 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
 .composer-wrap { padding: 13px max(25px, calc((100% - 900px) / 2)) 12px; background: #fff; border-top: 1px solid var(--line); }
 .composer { display: flex; align-items: flex-end; gap: 11px; }
 .mention-input { position: relative; flex: 1; min-width: 0; }
+.mention-input textarea { padding-right: 43px; }
+.emoji-trigger, .emoji-panel button { display: grid; place-items: center; background: transparent; border: 0; border-radius: 10px; padding: 0; color: var(--green); min-height: 42px; }
+.emoji-trigger { position: absolute; right: 1px; top: 1px; width: 42px; }
+.emoji-trigger:hover, .emoji-panel button:hover, .emoji-panel button:active { background: var(--green-soft); }
+.emoji-panel { position: fixed; margin: 0; padding: 0; width: min(348px, 96vw); max-height: min(360px, 85dvh); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 12px 45px #153e3833; color: var(--green); overscroll-behavior: contain; }
+.emoji-panel::backdrop { background: transparent; }
+.emoji-panel header { position: sticky; top: 0; background: white; display: flex; align-items: center; justify-content: space-between; padding-left: 16px; font-size: 14px; border-bottom: 1px solid var(--line); }
+.emoji-panel button { font-size: 23px; min-width: 42px; }
+.emoji-panel section { padding: 8px 10px; }
+.emoji-panel h3 { margin: 2px 6px 5px; font-size: 12px; color: var(--muted); }
+.emoji-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(42px, 1fr)); }
+@media (max-width: 640px) {
+  .emoji-panel { inset: auto 0 0; width: 100%; max-width: 100%; max-height: 52dvh; border-radius: 18px 18px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .emoji-panel::backdrop { background: #153e3826; }
+}
 .message-edit .mention-input { width: 100%; }
 .mention-suggestions { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 40; max-height: 240px; overflow-y: auto; border: 1px solid var(--line); border-radius: 9px; background: #fff; box-shadow: 0 8px 30px rgba(20,50,40,.16); }
 .mention-suggestions button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--line); background: #fff; text-align: left; }
@@ -387,3 +402,4 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
   .data-table { min-width: 850px; }
   .audit-entry { align-items: flex-start; flex-direction: column; gap: 7px; }
 }
+@media (min-width: 641px) { .emoji-panel { inset: var(--emoji-top) auto auto var(--emoji-left); } }
