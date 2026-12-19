@@ -1364,6 +1364,38 @@ test('владелец исключает участника, передаёт �
   } finally { socket.close(); }
 });
 
+test('чат договора: исключение, повторное приглашение, выход и передача прав без смены договора', async () => {
+  const inserted = await pool.query(`INSERT INTO conversations (type, access_type, title, created_by)
+    VALUES ('contract', 'participants', 'Договор Тест', $1) RETURNING id`, [employeeId]);
+  const id = inserted.rows[0].id;
+  const path = '/api/v1/conversations/' + id;
+  const members = path + '/participants';
+  const open = '/api/v1/integrations/bplus/contracts/90001/chat';
+  await pool.query("INSERT INTO contract_chats (conversation_id, source, external_contract_id) VALUES ($1, 'bplus', '90001')", [id]);
+  await pool.query("INSERT INTO conversation_participants (conversation_id, user_id, member_role) VALUES ($1, $2, 'owner')", [id, employeeId]);
+  const invite = () => employeeAgent.post(members).set('X-CSRF-Token', employeeCsrf).send({ user_id: colleagueId });
+  const leave = (successor_id?: string) => employeeAgent.delete(members + '/' + employeeId)
+    .set('X-CSRF-Token', employeeCsrf).send({ successor_id });
+  const exit = () => colleagueAgent.delete(members + '/' + colleagueId).set('X-CSRF-Token', colleagueCsrf);
+  assert.equal((await invite()).status, 201);
+  assert.equal((await colleagueAgent.delete(members + '/' + employeeId).set('X-CSRF-Token', colleagueCsrf)).status, 403);
+  assert.equal((await employeeAgent.delete(members + '/' + colleagueId).set('X-CSRF-Token', employeeCsrf)).status, 200);
+  assert.equal((await colleagueAgent.get(path + '/messages')).status, 404);
+  assert.equal((await colleagueAgent.post(open).set('X-CSRF-Token', colleagueCsrf)).status, 404);
+  assert.equal((await invite()).status, 201);
+  assert.equal((await exit()).status, 200);
+  assert.equal((await invite()).status, 201);
+  assert.equal((await leave()).status, 422);
+  assert.equal((await leave(colleagueId)).status, 200);
+  assert.equal((await colleagueAgent.get(members)).body.participants[0].member_role, 'owner');
+  assert.equal((await colleagueAgent.patch(path + '/title').set('X-CSRF-Token', colleagueCsrf).send({ title: 'Другое' })).status, 403);
+  assert.equal((await exit()).status, 200);
+  const archived = (await adminAgent.get(path)).body.conversation;
+  assert.ok(archived.archived_at);
+  assert.equal(archived.contract.external_id, '90001');
+  assert.equal((await employeeAgent.post(open).set('X-CSRF-Token', employeeCsrf)).status, 404);
+});
+
 test('WebSocket доставляет закрытый чат участникам и администратору-неучастнику', async () => {
   const adminSession = await createSession(adminId);
   const adminSocket = await openRealtime(`lotos_session=${encodeURIComponent(adminSession.token)}`);

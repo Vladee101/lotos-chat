@@ -2,7 +2,8 @@ import { useState } from 'react';
 import type { Participant } from '../api';
 import Modal from './Modal';
 
-export default function ChatMembers({ members, userId, onClose, onRemove }: {
+export default function ChatMembers({ members, userId, contract, onClose, onRemove }: {
+  contract: boolean;
   members: Participant[];
   userId: string;
   onClose: () => void;
@@ -48,16 +49,16 @@ export default function ChatMembers({ members, userId, onClose, onRemove }: {
         {!leaving && <strong>{target.display_name} · {target.login}</strong>}
         <p>{target.role === 'admin'
           ? 'После выхода администратор сохранит доступ к истории в режиме чтения.'
-          : leaving ? 'Вы потеряете доступ к переписке до повторного приглашения.'
+          : leaving ? others.length ? 'Вы потеряете доступ к переписке до повторного приглашения.' : 'Вы потеряете доступ к переписке.'
           : 'Сотрудник потеряет доступ к переписке до повторного приглашения.'} Сообщения сохранятся.</p>
         {transfer && <label>Новый владелец
           <select value={successor} onChange={event => setSuccessor(event.target.value)}>
             <option value="">Выберите участника</option>
             {others.map(person => <option key={person.user_id} value={person.user_id}>{person.display_name} ({person.login})</option>)}
           </select>
-          <small>Владелец сможет переименовывать чат и удалять участников.</small>
+          <small>{contract ? 'Владелец сможет удалять участников. Название останется привязано к договору.' : 'Владелец сможет переименовывать чат и удалять участников.'}</small>
         </label>}
-        {leaving && !others.length && <p>Вы последний активный участник. Чат перейдёт в архив.</p>}
+        {leaving && !others.length && <p>Вы последний активный участник. Чат перейдёт в архив.{contract && ' Повторное открытие договора через B+ не создаст новый чат.'}</p>}
         {error && <p role="alert" className="alert alert-error">{error}</p>}
         <div className="modal-actions member-confirm">
           <button className="button button-secondary" disabled={busy} onClick={() => { setTarget(null); setSuccessor(''); setError(''); }}>Отмена</button>

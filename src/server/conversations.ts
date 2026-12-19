@@ -960,7 +960,7 @@ export async function removeParticipant(user: AuthUser, id: string, targetId: st
   const removedAdmin = await withTransaction(async client => {
     const { rows: [chat] } = await client.query('SELECT * FROM conversations WHERE id = $1 FOR UPDATE', [id]);
     if (!chat) throw errors.notFound('CONVERSATION_NOT_FOUND', 'Чат не найден');
-    if (chat.type !== 'closed') throw errors.access();
+    if (chat.access_type !== 'participants' || !['closed', 'contract'].includes(chat.type)) throw errors.access();
     const { rows } = await client.query<{ user_id: string; member_role: string; is_active: boolean; role: string }>(
       `SELECT cp.user_id, cp.member_role, u.is_active, u.role FROM conversation_participants cp
        JOIN users u ON u.id = cp.user_id WHERE cp.conversation_id = $1 ORDER BY u.id FOR SHARE OF u`, [id]);

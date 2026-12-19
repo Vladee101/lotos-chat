@@ -550,7 +550,7 @@ export default function ChatPage() {
         setConnected(true);
         if (delay > 1000) {
           void refreshList().catch(reason => setError(reason.message));
-          if (currentRef.current?.type === 'closed') loadParticipants(currentRef.current.id);
+          if (currentRef.current?.access_type === 'participants') loadParticipants(currentRef.current.id);
         }
         delay = 1000;
         void syncRef.current().catch(() => undefined);
@@ -958,7 +958,7 @@ export default function ChatPage() {
             <p title={subtitle}>{displayCurrent && subtitle}</p>
           </div>
           <div className="chat-header-actions">
-            {displayCurrent?.type === 'closed' && canSend && <button className="button button-secondary" onClick={() => { loadParticipants(selectedId); setMembersOpen(true); }}>Участники</button>}
+            {displayCurrent?.access_type === 'participants' && canSend && <button className="button button-secondary" onClick={() => { loadParticipants(selectedId); setMembersOpen(true); }}>Участники</button>}
             {displayCurrent && <button className="button button-secondary" onClick={() => setMessageSearchOpen(true)}>Поиск</button>}
             {displayCurrent?.access_type === 'participants' && displayCurrent.is_participant && !displayCurrent.archived_at && <button className="button button-secondary" onClick={() => setInviteOpen(true)}>Пригласить</button>}
             {canSend && <button className="button button-secondary" onClick={() => setCallOpen(true)}>Позвать</button>}
@@ -1077,7 +1077,7 @@ export default function ChatPage() {
     </Modal>}
     {messageSearchOpen && displayCurrent && <MessageSearch conversationId={displayCurrent.id} conversationTitle={displayCurrent.title} onClose={() => setMessageSearchOpen(false)} onSelect={openMessageResult} />}
     {contractSearchOpen && <ContractSearch allowCard={displayCurrent?.type === 'general'} onClose={() => setContractSearchOpen(false)} onOpenChat={openChat} onSendCard={async (contract) => { await sendMessage('', { external_id: contract.id }); }} />}
-    {membersOpen && user && displayCurrent?.type === 'closed' && canSend && <ChatMembers members={participants} userId={user.id} onClose={() => setMembersOpen(false)} onRemove={removeMember} />}
+    {membersOpen && user && displayCurrent?.access_type === 'participants' && canSend && <ChatMembers contract={displayCurrent.type === 'contract'} members={participants} userId={user.id} onClose={() => setMembersOpen(false)} onRemove={removeMember} />}
     {renameTitle !== null && <Modal title="Переименовать чат" onClose={() => setRenameTitle(null)}>
       <form className="modal-body" onSubmit={renameChat}>
         <label>Название чата<input autoFocus maxLength={255} value={renameTitle} placeholder="Например, Отдел продаж" onChange={event => setRenameTitle(event.target.value)} /></label>
