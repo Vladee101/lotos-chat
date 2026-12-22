@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type UIEvent } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type UIEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { dayLabel, chatStamp } from '../chatDates';
 import { useAuth } from '../auth';
 import { api, formatTime, openContract, type Conversation, type Contract, type Message, type MessageMention, type MessageMutation, type MessageReaders, type MessageReply, type Participant, type User } from '../api';
 import { playMessageNotification } from '../notificationSound';
@@ -66,6 +67,8 @@ function ReaderList({ people, empty }: { people: MessageReaders['readers']; empt
   return <div className="receipt-reader-list">{people.map((person) => <div className="receipt-reader" key={person.user_id}>
     <span className="avatar">{person.display_name.slice(0, 1).toUpperCase()}</span>
     <strong>{person.display_name}</strong>
+    {person.read_at ? <time dateTime={person.read_at}>{dayLabel(person.read_at, new Date())}, {formatTime(person.read_at)}</time>
+      : person.read_at === null && <span>Время неизвестно</span>}
   </div>)}</div>;
 }
 
@@ -92,6 +95,20 @@ interface HistoryResponse {
 }
 
 export default function ChatPage() {
+  const [today, setToday] = useState(() => new Date());
+  useEffect(() => {
+    function refreshDay() {
+      const now = new Date();
+      if (now.toDateString() !== today.toDateString()) setToday(now);
+    }
+    const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+    const timer = window.setTimeout(refreshDay, Math.max(0, midnight.getTime() - Date.now()) + 50);
+    document.addEventListener('visibilitychange', refreshDay);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refreshDay);
+    };
+  }, [today]);
   const params = useParams();
   const navigate = useNavigate();
   const navigateRef = useRef(navigate);
@@ -928,7 +945,7 @@ export default function ChatPage() {
           {!!conversations.length && !chatResults.length && <div className="empty-state compact" role="status"><strong>Чаты не найдены</strong><p>Проверьте название, имя участника, клиента или номер договора.</p></div>}
           {chatResults.map(({ conversation, hint }) => <div key={conversation.id} className="conversation-row"><button className={`conversation-item ${conversation.id === selectedId ? 'active' : ''} ${conversation.unread_count > 0 ? 'unread' : ''}`} onClick={() => { setMessageTarget(null); openResult(conversation.id); }}>
             <span className={`conversation-icon ${conversation.type}`}><ChatIcon chat={conversation} /></span>
-            <span className="conversation-copy"><span className="conversation-title"><strong title={conversation.title}>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? formatTime(conversation.last_message.created_at) : ''}</time>{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{hint || (conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет')}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
+            <span className="conversation-copy"><span className="conversation-title"><strong title={conversation.title}>{conversation.title}</strong><span className="conversation-meta"><time>{conversation.last_message ? chatStamp(conversation.last_message.created_at, today) : ''}</time>{conversation.unread_count > 0 && <span className="unread-badge" aria-label={`Непрочитанных сообщений: ${conversation.unread_count}`}>{conversation.unread_count > 99 ? '99+' : conversation.unread_count}</span>}</span></span><small>{hint || (conversation.last_message ? `${conversation.last_message.author_name}: ${conversation.last_message.deleted_at ? 'Сообщение удалено' : conversation.last_message.body || 'Карточка договора'}` : 'Сообщений пока нет')}</small>{conversation.archived_at && <span className="archive-label">Архив</span>}</span>
           </button>
           {conversation.has_unread_mention && conversation.first_unread_mention_id && <button
             className="mention-badge" aria-label={`К первому непрочитанному упоминанию в чате «${conversation.title}»`}
@@ -969,7 +986,7 @@ export default function ChatPage() {
           {loading && <div className="center-state"><span className="loader" />Загружаем историю…</div>}
           {!loading && messages.length === 0 && <div className="empty-state"><div className="empty-symbol">Л</div><strong>Начните разговор</strong><p>Сообщение появится у всех участников чата.</p></div>}
           {!loading && hasMore && <button className="load-more" disabled={loadingMore} onClick={loadMore}>{loadingMore ? 'Загружаем…' : 'Загрузить более ранние сообщения'}</button>}
-          {messages.map((message) => {
+          {messages.map((message, index) => {
             const own = message.author.id === user?.id;
             const mentioned = message.mentions.some((mention) => mention.user_id === user?.id);
             const editing = editingId === message.id;
@@ -982,7 +999,10 @@ export default function ChatPage() {
               groups.get(reaction.emoji)!.push(reaction);
             }
             const reacting = pendingReactions.has(message.id);
-            return <article id={`message-${message.id}`} className={`message ${own ? 'own' : ''} ${mentioned ? 'mentioned' : ''} ${message.deleted_at ? 'deleted' : ''} ${highlightedMessageId === message.id ? 'search-target' : ''}`} key={message.id}>
+            return <Fragment key={message.id}>
+              {(index === 0 || new Date(messages[index - 1].created_at).toDateString() !== new Date(message.created_at).toDateString()) &&
+                <div className="day-divider"><time dateTime={message.created_at}>{dayLabel(message.created_at, today)}</time></div>}
+              <article id={`message-${message.id}`} className={`message ${own ? 'own' : ''} ${mentioned ? 'mentioned' : ''} ${message.deleted_at ? 'deleted' : ''} ${highlightedMessageId === message.id ? 'search-target' : ''}`} key={message.id}>
               <div className="message-avatar">{message.author.display_name.slice(0, 1).toUpperCase()}</div>
               <div className="message-content">
                 <div className="message-meta">
@@ -1026,7 +1046,7 @@ export default function ChatPage() {
                   </div>}
                 </>}
               </div>
-            </article>;
+            </article></Fragment>;
           })}
           {(hasNewer || messageTarget?.mention) && <button className="load-more" onClick={showLatest}>К последним сообщениям ↓</button>}
           {newMessages && <button className="new-messages" onClick={showLatest}>Новые сообщения ↓</button>}

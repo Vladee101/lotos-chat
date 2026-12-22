@@ -68,6 +68,7 @@ export interface MessageReadReceipts {
 }
 
 export interface MessageReader {
+  read_at?: string | null;
   user_id: string;
   display_name: string;
 }

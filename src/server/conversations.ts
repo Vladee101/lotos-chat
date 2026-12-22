@@ -261,7 +261,8 @@ export async function getMessageById(db: DbClient, messageId: string, user?: Aut
 
 async function saveReadMarker(db: DbClient, userId: string, conversationId: string, messageId: string): Promise<boolean> {
   const result = await db.query(
-    `INSERT INTO conversation_reads (user_id, conversation_id, last_read_message_id)
+    `WITH advanced AS (
+     INSERT INTO conversation_reads (user_id, conversation_id, last_read_message_id)
      VALUES ($1, $2, $3)
      ON CONFLICT (user_id, conversation_id) DO UPDATE
      SET last_read_message_id = EXCLUDED.last_read_message_id, updated_at = now()
@@ -271,7 +272,14 @@ async function saveReadMarker(db: DbClient, userId: string, conversationId: stri
        WHERE previous.id = conversation_reads.last_read_message_id
          AND incoming.id = EXCLUDED.last_read_message_id
          AND (previous.created_at, previous.id) < (incoming.created_at, incoming.id)
-     )`,
+     ) RETURNING user_id, conversation_id, last_read_message_id
+     ), recorded AS (
+       INSERT INTO read_checkpoints (conversation_id, user_id, message_created_at, message_id, read_at)
+       SELECT a.conversation_id, a.user_id, m.created_at, m.id, clock_timestamp()
+       FROM advanced a JOIN messages m ON m.id = a.last_read_message_id
+       JOIN conversations c ON c.id = a.conversation_id WHERE c.type <> 'general'
+       ON CONFLICT DO NOTHING
+     ) SELECT user_id FROM advanced`,
     [userId, conversationId, messageId],
   );
   return (result.rowCount ?? 0) > 0;
@@ -313,8 +321,8 @@ export async function listMessageReaders(
   messageId: string,
 ): Promise<Record<string, unknown>> {
   await getConversation(user, conversationId);
-  const targetResult = await pool.query<{ id: string; author_id: string; created_at: Date; type: string; access_type: string; deleted_at: Date | null }>(
-    `SELECT m.id, m.author_id, m.created_at, m.deleted_at, c.type, c.access_type
+  const targetResult = await pool.query<{ id: string; author_id: string; created_at: string; type: string; access_type: string; deleted_at: Date | null }>(
+    `SELECT m.id, m.author_id, m.created_at::text AS created_at, m.deleted_at, c.type, c.access_type
      FROM messages m JOIN conversations c ON c.id = m.conversation_id
      WHERE m.id = $1 AND m.conversation_id = $2`,
     [messageId, conversationId],
@@ -327,10 +335,15 @@ export async function listMessageReaders(
     user_id: string;
     display_name: string;
     has_read: boolean;
+    read_at: Date | null;
     mentioned: boolean;
   }>(
     `WITH status AS (
        SELECT u.id AS user_id, u.display_name,
+         (SELECT cp.read_at FROM read_checkpoints cp
+          WHERE cp.conversation_id = $1 AND cp.user_id = u.id
+            AND (cp.message_created_at, cp.message_id) >= ($2::timestamptz, $3::uuid)
+          ORDER BY cp.message_created_at, cp.message_id LIMIT 1) AS read_at,
          (read_message.id IS NOT NULL
           AND (read_message.created_at, read_message.id) >= ($2::timestamptz, $3::uuid)) AS has_read,
          participant.user_id IS NOT NULL AS participant,
@@ -343,7 +356,7 @@ export async function listMessageReaders(
          ON participant.user_id = u.id AND participant.conversation_id = $1
        WHERE u.id <> $7
      )
-     SELECT user_id, display_name, has_read, mentioned FROM status
+     SELECT user_id, display_name, has_read, mentioned, read_at FROM status
      WHERE ($5 = 'participants' AND participant)
         OR ($5 = 'all_employees' AND $6 = 'contract' AND (has_read OR mentioned))
      ORDER BY display_name, user_id`,
@@ -353,11 +366,13 @@ export async function listMessageReaders(
     user_id: row.user_id,
     display_name: row.display_name,
     has_read: row.has_read,
+    read_at: row.read_at,
     mentioned: row.mentioned,
   }));
-  const person = (row: { user_id: string; display_name: string }) => ({
+  const person = (row: typeof rows[number]) => ({
     user_id: row.user_id,
     display_name: row.display_name,
+    ...(row.has_read ? { read_at: row.read_at?.toISOString() ?? null } : {}),
   });
   return {
     readers: rows.filter((row) => row.has_read).map(person),

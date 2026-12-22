@@ -109,7 +109,7 @@ function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean)
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql', '009_private_contract_chats.sql', '010_message_reactions.sql', '011_closed_chat_titles.sql', '012_closed_chat_membership.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql', '009_private_contract_chats.sql', '010_message_reactions.sql', '011_closed_chat_titles.sql', '012_closed_chat_membership.sql', '013_read_checkpoints.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
     if (name === '011_closed_chat_titles.sql') {
       await pool.query(`INSERT INTO users (id, login, display_name, password_hash) VALUES
@@ -395,6 +395,15 @@ test('закрытый чат показывает автору прочитав
   assert.deepEqual(details.body.unread, []);
   const history = await employeeAgent.get(`/api/v1/conversations/${conversationId}/messages`);
   assert.deepEqual(history.body.messages[0].read_receipts, { reader_ids: [colleagueId], expected_count: 1 });
+  const firstTime = details.body.readers[0].read_at;
+  assert.ok(Number.isFinite(Date.parse(firstTime)));
+  const next = await employeeAgent.post(`/api/v1/conversations/${conversationId}/messages`)
+    .set('X-CSRF-Token', employeeCsrf).send({ body: 'Ещё одно', client_message_id: 'checkpoint-next' });
+  const nextRead = await colleagueAgent.post(`/api/v1/conversations/${conversationId}/read`)
+    .set('X-CSRF-Token', colleagueCsrf).send({ message_id: next.body.message.id });
+  assert.equal(nextRead.status, 200);
+  const again = await employeeAgent.get(`/api/v1/conversations/${conversationId}/messages/${messageId}/readers`);
+  assert.equal(again.body.readers[0].read_at, firstTime);
   await new Promise<void>((resolve) => {
     socket.once('close', () => resolve());
     socket.close();
