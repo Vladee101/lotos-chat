@@ -126,7 +126,6 @@ export default function ChatPage() {
     chatSearchRef.current?.blur();
     setChatQuery('');
     navigate(`/chats/${id}`);
-    setMobileList(false);
   }
   const [selectedId, setSelectedId] = useState(params.conversationId ?? '');
   const [current, setCurrent] = useState<Conversation | null>(null);
@@ -175,7 +174,14 @@ export default function ChatPage() {
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [hasNewer, setHasNewer] = useState(false);
   const [newMessages, setNewMessages] = useState(false);
-  const [mobileList, setMobileList] = useState(false);
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 680px)').matches);
+  const mobileList = compact && !params.conversationId;
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 680px)');
+    const update = () => setCompact(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [callOpen, setCallOpen] = useState(false);
@@ -411,12 +417,19 @@ export default function ChatPage() {
       return;
     }
     setMessageTarget(null);
+    if (mobileList) {
+      setSelectedId('');
+      setCurrent(null);
+      setMessages([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     api<{ conversation: Conversation }>('/conversations/general')
       .then((result) => { if (!cancelled) setSelectedId(result.conversation.id); })
       .catch((reason) => setError(reason.message));
     return () => { cancelled = true; };
-  }, [params.conversationId]);
+  }, [params.conversationId, mobileList]);
 
   const forgetChat = useCallback((id: string) => {
     setConversations(items => items.filter(item => item.id !== id));
@@ -761,7 +774,6 @@ export default function ChatPage() {
   async function openChat(contract: Contract) {
     const result = await api<{ conversation_id: string }>(`/integrations/bplus/contracts/${encodeURIComponent(contract.id)}/chat`, { method: 'POST' });
     navigate(`/chats/${result.conversation_id}`);
-    setMobileList(false);
   }
 
   async function renameChat(event: FormEvent) {
@@ -932,7 +944,8 @@ export default function ChatPage() {
   return <Shell>
     <main className={`chat-layout ${mobileList ? 'show-mobile-list' : ''}`}>
       <aside className="chat-sidebar">
-        <div className="sidebar-heading"><div><span className="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>Чаты</h1></div><button className="icon-button mobile-close" onClick={() => setMobileList(false)}>×</button></div>
+        <div className="sidebar-heading"><div><span className="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>Чаты</h1></div></div>
+        {mobileList && error && <div className="chat-error" role="alert"><span>{error}</span><button onClick={() => setError('')}>×</button></div>}
         <div className="sidebar-actions">
           <button className="button button-primary" onClick={() => setPickerOpen(true)}><span className="plus">+</span> Новый чат</button>
           <button className="button button-secondary" onClick={() => setContractSearchOpen(true)}>Найти договор</button>
@@ -969,7 +982,7 @@ export default function ChatPage() {
       <section className="chat-main">
         {!connected && <div className="connection-banner"><span className="loader" />Восстанавливаем соединение… История сохранена.</div>}
         <header className="chat-header">
-          <button className="button button-secondary mobile-chats" onClick={() => setMobileList(true)}>Чаты</button>
+          <button className="button button-secondary mobile-chats" onClick={() => navigate('/', { replace: true })}>Чаты</button>
           <div className="chat-header-icon">{displayCurrent && <ChatIcon chat={displayCurrent} />}</div>
           <div className="chat-header-copy">
             <div className="chat-title-row"><h2 title={displayCurrent?.title}>{displayCurrent?.title ?? 'Загрузка чата…'}</h2>
