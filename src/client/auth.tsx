@@ -1,3 +1,4 @@
+import { syncBadge } from './badge';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, ApiError, setCsrfToken, type User } from './api';
 
@@ -49,7 +50,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [sessionAttempt]);
 
   useEffect(() => {
-    const unauthorized = () => setUser(null);
+    const unauthorized = () => { syncBadge([]); setUser(null); };
     window.addEventListener('auth:unauthorized', unauthorized);
     return () => window.removeEventListener('auth:unauthorized', unauthorized);
   }, []);
@@ -69,6 +70,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     async logout() {
       try { await api('/auth/logout', { method: 'POST' }); } finally {
+        syncBadge([]);
         setCsrfToken('');
         setUser(null);
       }

@@ -22,10 +22,10 @@ export function validEndpoint(value: unknown): value is string {
 }
 
 type Device = { id: string; endpoint: string; auth: string; p256dh: string };
-async function deliver(device: Device, body: string, conversationId?: string) {
+async function deliver(device: Device, body: string, conversationId?: string, messageId?: string, unreadCount?: number) {
   try {
     await webpush.sendNotification({ endpoint: device.endpoint, keys: { auth: device.auth, p256dh: device.p256dh } },
-      JSON.stringify({ body, conversationId }), { TTL: 600, timeout: 8000 });
+      JSON.stringify({ body, conversationId, messageId, unreadCount }), { TTL: 600, timeout: 8000 });
     return true;
   } catch (error) {
     const status = (error as { statusCode?: number }).statusCode;
@@ -89,7 +89,15 @@ export async function runPushBatch() {
   await Promise.all(rows.map(async job => {
     const { rows: [device] } = await pool.query(`SELECT d.*,j.conversation_id,j.message_id,
       EXISTS(SELECT FROM message_mentions x WHERE x.message_id=m.id AND x.user_id=u.id) AS mentioned,
-      r.author_id=u.id AS reply
+      r.author_id=u.id AS reply,
+      (SELECT count(*)::integer FROM conversations chat
+       JOIN messages msg ON msg.conversation_id=chat.id
+       LEFT JOIN conversation_reads marker ON marker.conversation_id=chat.id AND marker.user_id=u.id
+       LEFT JOIN messages last_seen ON last_seen.id=marker.last_read_message_id
+       WHERE msg.deleted_at IS NULL AND msg.author_id<>u.id
+         AND (chat.access_type='all_employees' OR u.role='admin' OR EXISTS(
+           SELECT FROM conversation_participants member WHERE member.conversation_id=chat.id AND member.user_id=u.id))
+         AND (last_seen.id IS NULL OR (msg.created_at,msg.id)>(last_seen.created_at,last_seen.id))) AS unread_count
       FROM push_jobs j JOIN push_devices d ON d.id=j.device_id JOIN sessions s ON s.id=d.session_id
       JOIN users u ON u.id=s.user_id JOIN conversations c ON c.id=j.conversation_id
       LEFT JOIN messages m ON m.id=j.message_id LEFT JOIN messages r ON r.id=m.reply_to_message_id
@@ -103,7 +111,7 @@ export async function runPushBatch() {
     if (device) {
       const body = !device.message_id ? 'Вас пригласили в чат' : device.mentioned ? 'Вас упомянули в чате'
         : device.reply ? 'Вам ответили в чате' : 'Новое сообщение';
-      const sent = await deliver(device, body, device.conversation_id).catch(() => false);
+      const sent = await deliver(device, body, device.conversation_id, device.message_id, device.unread_count).catch(() => false);
       if (!sent && job.attempts < 3) return;
     }
     await pool.query('DELETE FROM push_jobs WHERE id=$1', [job.id]);

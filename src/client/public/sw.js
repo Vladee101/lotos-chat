@@ -59,12 +59,18 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('push', event => {
   const data = event.data?.json() || {};
   const id = data.conversationId;
-  event.waitUntil(self.registration.showNotification('КамЧАТка', {
+  const count = data.unreadCount;
+  const android = /Android/i.test(self.navigator?.userAgent || '');
+  const tasks = [self.registration.showNotification('КамЧАТка', {
     body: data.body || 'Новое сообщение',
     icon: '/icons/icon-192.png',
-    tag: id || 'test',
-    data: { id },
-  }));
+    tag: (android && data.messageId) || id || 'test',
+    data: { id, messageId: data.messageId },
+  })];
+  if (Number.isSafeInteger(count) && count >= 0 && self.navigator?.setAppBadge) {
+    tasks.push((count ? self.navigator.setAppBadge(count) : self.navigator.clearAppBadge()).catch(() => {}));
+  }
+  event.waitUntil(Promise.all(tasks));
 });
 
 self.addEventListener('notificationclick', event => {

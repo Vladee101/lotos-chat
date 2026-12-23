@@ -145,3 +145,34 @@ test('Web Push показывает уведомление и открывает
     assert.equal(opened, 'https://example.org/' + (value === id ? 'chats/' + id : ''));
   }
 });
+
+test('Web Push обновляет и сбрасывает значок, на Android разделяет уведомления одного чата', async () => {
+  const handlers = new Map<string, Function>();
+  const badges: number[] = [];
+  const tags: string[] = [];
+  const self = {
+    navigator: {
+      userAgent: 'iPhone',
+      setAppBadge: async (value: number) => badges.push(value),
+      clearAppBadge: async () => badges.push(0),
+    },
+    addEventListener: (type: string, fn: Function) => handlers.set(type, fn),
+    registration: { showNotification: async (_: string, options: { tag: string }) => tags.push(options.tag) },
+  };
+  runInNewContext(await readFile(path.join(publicDir, 'sw.js'), 'utf8'), { self, URL });
+  async function push(messageId: string, unreadCount?: number) {
+    let pending: Promise<unknown>;
+    handlers.get('push')!({
+      waitUntil: (task: Promise<unknown>) => { pending = task; },
+      data: { json: () => ({ conversationId: 'chat', messageId, unreadCount }) },
+    });
+    await pending!;
+  }
+  await push('a', 7);
+  await push('b', 0);
+  self.navigator.userAgent = 'Android';
+  await push('c');
+  await push('d');
+  assert.deepEqual(badges, [7, 0]);
+  assert.deepEqual(tags, ['chat', 'chat', 'c', 'd']);
+});

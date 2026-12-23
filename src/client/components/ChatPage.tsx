@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type UIEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { dayLabel, chatStamp } from '../chatDates';
+import { syncBadge } from '../badge';
 import { useAuth } from '../auth';
 import { api, formatTime, openContract, type Conversation, type Contract, type Message, type MessageMention, type MessageMutation, type MessageReaders, type MessageReply, type Participant, type User } from '../api';
 import { playMessageNotification } from '../notificationSound';
@@ -448,6 +449,10 @@ export default function ChatPage() {
   useEffect(() => { void refreshList().catch(reason => setError(reason.message)); }, [refreshList]);
 
   useEffect(() => {
+    if (conversations.length && document.visibilityState === 'visible') syncBadge(conversations);
+  }, [conversations]);
+
+  useEffect(() => {
     if (!selectedId) return;
     const historyVersion = ++historyVersionRef.current;
     let cancelled = false;
@@ -507,11 +512,14 @@ export default function ChatPage() {
 
   useEffect(() => {
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') markLatestRead();
+      if (document.visibilityState === 'visible') {
+        markLatestRead();
+        void refreshList().catch(() => undefined);
+      }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [markLatestRead]);
+  }, [markLatestRead, refreshList]);
 
   const syncCurrent = useCallback(async () => {
     const id = selectedRef.current;
