@@ -6,6 +6,7 @@ import { verifyOrigin } from './auth.js';
 import { config } from './config.js';
 import { pool } from './db/index.js';
 import { correlation, errorHandler, notFound } from './http.js';
+import { pushRouter } from './push.js';
 import { adminRouter } from './routes/admin.js';
 import { authRouter } from './routes/auth.js';
 import { conversationsRouter } from './routes/conversations.js';
@@ -60,6 +61,7 @@ export function createApp(): express.Express {
   });
   app.use('/api/v1', verifyOrigin);
   app.use('/api/v1/auth', authRouter);
+  app.use('/api/v1/push', pushRouter);
   app.use('/api/v1/users', usersRouter);
   app.use('/api/v1/conversations', conversationsRouter);
   app.use('/api/v1/integrations/bplus', integrationsRouter);

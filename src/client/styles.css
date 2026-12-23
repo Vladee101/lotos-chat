@@ -445,3 +445,4 @@ label small { color: var(--muted); font-weight: 400; line-height: 1.45; }
   .audit-entry { align-items: flex-start; flex-direction: column; gap: 7px; }
 }
 @media (min-width: 641px) { .emoji-panel { inset: var(--emoji-top) auto auto var(--emoji-left); } }
+.push-actions { display: grid; gap: 10px; margin-top: 16px; }

@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { canSendMessage, canViewConversation, isParticipant } from './access.js';
+import { queuePush } from './push.js';
 import { getContract } from './bplus.js';
 import { pool, withTransaction, type DbClient } from './db/index.js';
 import { errors } from './errors.js';
@@ -643,6 +644,7 @@ export async function createMessage(user: AuthUser, conversationId: string, inpu
       );
     }
     await saveReadMarker(client, user.id, conversationId, id);
+    await queuePush(client, conversationId, user.id, id);
     await client.query('UPDATE conversations SET last_activity_at = now() WHERE id = $1', [conversationId]);
     let prunedMessageIds: string[] = [];
     if (conversation.type === 'general') {
@@ -917,6 +919,7 @@ export async function createClosedChat(
        FROM unnest($3::uuid[]) AS members(member_id)`,
       [id, user.id, [user.id, ...ids]],
     );
+    await queuePush(client, id, user.id, null, ids);
     return { conversationId: id, created: true };
   });
   const conversation = serializeConversation(await getConversation(user, conversationId));
@@ -1044,6 +1047,7 @@ export async function addParticipant(
       if ((error as { code?: string }).code === '23505') throw errors.conflict('Сотрудник уже участник чата');
       throw error;
     }
+    await queuePush(client, conversationId, user.id, null, ids);
   });
   const participants = await listParticipants(user, conversationId);
   await Promise.all(ids.map(async id => {

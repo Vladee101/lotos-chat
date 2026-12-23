@@ -55,3 +55,27 @@ self.addEventListener('fetch', (event) => {
     );
   }
 });
+
+self.addEventListener('push', event => {
+  const data = event.data?.json() || {};
+  const id = data.conversationId;
+  event.waitUntil(self.registration.showNotification('КамЧАТка', {
+    body: data.body || 'Новое сообщение',
+    icon: '/icons/icon-192.png',
+    tag: id || 'test',
+    data: { id },
+  }));
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const id = event.notification.data?.id;
+  const path = typeof id === 'string' && /^[a-f0-9-]{36}$/i.test(id) ? '/chats/' + id : '/';
+  const url = new URL(path, self.location.origin).href;
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window' });
+    const existing = windows.find(client => client.url === url);
+    if (existing) return existing.focus();
+    return self.clients.openWindow(url);
+  })());
+});

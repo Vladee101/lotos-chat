@@ -17,6 +17,10 @@ if (!['127.0.0.1', 'localhost'].includes(parsedDatabaseUrl.hostname) || !parsedD
 }
 process.env.DATABASE_URL = databaseUrl;
 process.env.NODE_ENV = 'development';
+const vapid = (await import('web-push')).generateVAPIDKeys();
+process.env.VAPID_SUBJECT = 'https://example.org';
+process.env.VAPID_PUBLIC_KEY = vapid.publicKey;
+process.env.VAPID_PRIVATE_KEY = vapid.privateKey;
 process.env.APP_ORIGIN = 'http://127.0.0.1:5173';
 process.env.SESSION_SECRET = 'integration-tests-only-session-secret';
 process.env.BPLUS_MOCK = 'true';
@@ -109,7 +113,7 @@ function waitForRealtime<T>(socket: WebSocket, matches: (payload: T) => boolean)
 before(async () => {
   await pool.query('DROP SCHEMA public CASCADE');
   await pool.query('CREATE SCHEMA public');
-  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql', '009_private_contract_chats.sql', '010_message_reactions.sql', '011_closed_chat_titles.sql', '012_closed_chat_membership.sql', '013_read_checkpoints.sql']) {
+  for (const name of ['001_initial.sql', '002_unread.sql', '003_message_editing.sql', '004_general_message_retention.sql', '005_conversation_deletion.sql', '006_closed_chats.sql', '007_user_deletion.sql', '008_replies_mentions.sql', '009_private_contract_chats.sql', '010_message_reactions.sql', '011_closed_chat_titles.sql', '012_closed_chat_membership.sql', '013_read_checkpoints.sql', '014_web_push.sql']) {
     const migration = await readFile(path.resolve('migrations', name), 'utf8');
     if (name === '011_closed_chat_titles.sql') {
       await pool.query(`INSERT INTO users (id, login, display_name, password_hash) VALUES
@@ -301,6 +305,27 @@ test('повторная отправка с тем же client_message_id не 
   assert.equal(Number(count.rows[0].count), 1);
 });
 
+test('Web Push: подписка, очередь, пропуск прочитанного и отписка', async () => {
+  const path = '/api/v1/push';
+  const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/test', keys: { p256dh: vapid.publicKey, auth: 'A'.repeat(22) } };
+  assert.equal((await employeeAgent.put(path).send(sub)).status, 403);
+  assert.equal((await employeeAgent.put(path).set('X-CSRF-Token', employeeCsrf).send({ ...sub, endpoint: 'https://example.org/bad' })).status, 422);
+  assert.equal((await employeeAgent.put(path).set('X-CSRF-Token', employeeCsrf).send(sub)).status, 200);
+  assert.equal((await employeeAgent.get(path)).body.endpoint, sub.endpoint);
+  const chat = await adminAgent.post('/api/v1/conversations').set('X-CSRF-Token', adminCsrf)
+    .send({ participant_id: employeeId, title: 'Push test' });
+  const base = '/api/v1/conversations/' + chat.body.conversation.id;
+  const sent = await adminAgent.post(base + '/messages').set('X-CSRF-Token', adminCsrf)
+    .send({ client_message_id: 'push-queue-test', body: 'Тест' });
+  const id = sent.body.message.id;
+  assert.equal((await pool.query('UPDATE push_jobs SET due_at=now() WHERE message_id=$1', [id])).rowCount, 1);
+  assert.equal((await employeeAgent.post(base + '/read').set('X-CSRF-Token', employeeCsrf).send({ message_id: id })).status, 200);
+  await pool.query("UPDATE push_jobs SET due_at=now()+interval '1 hour' WHERE message_id IS NULL");
+  await (await import('../../src/server/push.js')).runPushBatch();
+  assert.equal((await pool.query('SELECT * FROM push_jobs WHERE message_id=$1', [id])).rowCount, 0);
+  assert.equal((await employeeAgent.delete(path).set('X-CSRF-Token', employeeCsrf)).status, 200);
+  assert.equal((await pool.query('SELECT * FROM push_jobs')).rowCount, 0);
+});
 test('непрочитанные сообщения учитываются для каждого пользователя и не откатываются старым маркером', async () => {
   const first = await pool.query<{ id: string }>(
     "SELECT id FROM messages WHERE author_id = $1 AND client_message_id = 'employee-message-1'",

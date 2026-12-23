@@ -4,7 +4,9 @@ import { config, validateConfig } from './config.js';
 import { pool } from './db/index.js';
 import { closeRealtime, handleUpgrade } from './realtime.js';
 
+import { startPushWorker } from './push.js';
 validateConfig();
+startPushWorker();
 const server = http.createServer(createApp());
 server.on('upgrade', (req, socket, head) => {
   void handleUpgrade(req, socket, head);

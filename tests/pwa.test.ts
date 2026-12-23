@@ -121,3 +121,27 @@ test('service worker не перехватывает API и возвращает
   const response = await navigationResponse;
   assert.equal(await response.text(), 'offline page');
 });
+
+test('Web Push показывает уведомление и открывает чат на своём домене', async () => {
+  const handlers = new Map<string, Function>();
+  const id = '4c60f206-2e35-4f4a-b0db-c8c7402f0c6f';
+  let shown: any;
+  let opened = '';
+  let pending: Promise<unknown>;
+  const waitUntil = (task: Promise<unknown>) => { pending = task; };
+  const self = {
+    location: { origin: 'https://example.org' },
+    addEventListener: (type: string, fn: Function) => handlers.set(type, fn),
+    registration: { showNotification: async (_: string, options: unknown) => { shown = options; } },
+    clients: { matchAll: async () => [], openWindow: async (url: string) => { opened = url; } },
+  };
+  runInNewContext(await readFile(path.join(publicDir, 'sw.js'), 'utf8'), { self, URL });
+  handlers.get('push')!({ waitUntil, data: { json: () => ({ conversationId: id, body: 'Новое сообщение' }) } });
+  await pending!;
+  assert.equal(shown.body, 'Новое сообщение');
+  for (const value of [shown.data.id, 'https://invalid.example/']) {
+    handlers.get('notificationclick')!({ waitUntil, notification: { close() {}, data: { id: value } } });
+    await pending!;
+    assert.equal(opened, 'https://example.org/' + (value === id ? 'chats/' + id : ''));
+  }
+});
