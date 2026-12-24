@@ -1,8 +1,9 @@
-const CACHE_NAME = 'lotos-pwa-v2';
+const CACHE_NAME = 'lotos-pwa-v3';
 const OFFLINE_URL = '/offline.html';
 const PRECACHE_URLS = [
   OFFLINE_URL,
   '/offline.css',
+  '/offline.js',
   '/favicon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -29,6 +30,20 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+async function navigate(request) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    return await fetch(request, { signal: controller.signal });
+  } catch (error) {
+    const fallback = await caches.match(OFFLINE_URL);
+    if (!fallback) throw error;
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
@@ -37,9 +52,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request).catch(() => caches.match(OFFLINE_URL)),
-    );
+    event.respondWith(navigate(request));
     return;
   }
 

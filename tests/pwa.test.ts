@@ -87,7 +87,7 @@ async function loadFetchHandler(fetchImpl: typeof fetch, matchImpl: (key: string
     location: new URL('https://lotos-group.online/'),
     addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
   };
-  runInNewContext(source, { self, URL, Response, fetch: fetchImpl, caches: { match: matchImpl } });
+  runInNewContext(source, { self, URL, Response, AbortController, setTimeout, clearTimeout, fetch: fetchImpl, caches: { match: matchImpl } });
   return listeners.get('fetch') as (event: FetchEvent) => void;
 }
 
@@ -120,6 +120,36 @@ test('service worker не перехватывает API и возвращает
   assert.ok(navigationResponse);
   const response = await navigationResponse;
   assert.equal(await response.text(), 'offline page');
+});
+
+test('PWA прерывает зависший запуск и восстанавливает исходный чат после ответа сервера', async () => {
+  const href = 'https://lotos-group.online/chats/test';
+  const handler = await loadFetchHandler((_, init) => new Promise<Response>((_, reject) => {
+    init!.signal!.addEventListener('abort', () => reject(new Error('timeout')));
+  }), async () => new Response('offline'));
+  let result: Response | Promise<Response> | undefined;
+  handler({
+    request: { method: 'GET', url: href, mode: 'navigate' },
+    respondWith: response => { result = response; },
+  });
+  assert.ok(result);
+  assert.equal(await (await result).text(), 'offline');
+  let tick!: () => Promise<void>;
+  let healthy = false;
+  const redirects: string[] = [];
+  runInNewContext(await readFile(path.join(publicDir, 'offline.js'), 'utf8'), {
+    location: { href, replace: (url: string) => redirects.push(url) },
+    document: { querySelector: () => ({}), addEventListener() {} },
+    window: { addEventListener() {} },
+    setInterval: (fn: typeof tick) => { tick = fn; },
+    AbortController, setTimeout, clearTimeout,
+    fetch: async () => healthy ? Response.json({ status: 'ok' }) : new Response('unavailable', { status: 503 }),
+  });
+  await tick();
+  assert.deepEqual(redirects, []);
+  healthy = true;
+  await tick();
+  assert.deepEqual(redirects, [href]);
 });
 
 test('Web Push показывает уведомление и открывает чат на своём домене', async () => {
